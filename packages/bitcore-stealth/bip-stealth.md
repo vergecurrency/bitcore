@@ -38,7 +38,7 @@ Mainnet version = 0x2a (42), testnet version = 0x2b (43)
 When we wish to make a transaction (as a sender) that the recipient can
 discover, we must brute-force nonce values (grind) that produces the correct
 prefix so the hash of ephemkey output produces the correct stealth_prefix as
-specified in the stealth address. 
+specified in the stealth address.
 
 <pre>
 def number_prefix_bytes(prefix_bits_length)
@@ -71,7 +71,7 @@ Stealth metadata always occurs pairwise preceeding the output:
   P = ephemeral pubkey created by sender
 </pre>
 
-Transactions encode the ephemkey in this format: 
+Transactions encode the ephemkey in this format:
 
 <pre>
 tx outputs:
@@ -131,7 +131,7 @@ for payments to us. Normally to scan a stealth payment, we need to decrypt our
 stealth key to see if payments are received. This is unacceptable for wallets to
 do without user interaction as it risks compromising their wallet.
 
-We can instead use a dual-key stealth scheme. 
+We can instead use a dual-key stealth scheme.
 
 Receiver:
 
@@ -174,7 +174,7 @@ R' = R + cG     [without decrypting wallet]
 </pre>
 
 In this scheme, we can use the scan keypair (Q, d) to generate the shared secret
-c, and then hence derive the address from the public part R. 
+c, and then hence derive the address from the public part R.
 
 ==Test Vectors==
 
@@ -304,4 +304,3 @@ prefix is therefore:
 * DarkWallet:
 ** Stealth generate address: [https://github.com/darkwallet/darkwallet/blob/develop/src/js/util/stealth.js stealth.js]
 ** Receive stealth payments from Obelisk backend (old style single scan_pubkey): [https://github.com/darkwallet/darkwallet/blob/develop/src/js/frontend/controllers/rcv_stealth.js rcv_stealth.js]
-

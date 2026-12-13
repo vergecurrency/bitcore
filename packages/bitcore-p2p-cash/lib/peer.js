@@ -1,14 +1,15 @@
 'use strict';
 
-var Buffers = require('./buffers');
-var EventEmitter = require('events').EventEmitter;
-var Net = require('net');
-var Socks5Client = require('socks5-client');
-var bitcore = require('bitcore-lib-cash');
-var Networks = bitcore.Networks;
-var Messages = require('./messages');
-var $ = bitcore.util.preconditions;
-var util = require('util');
+const Buffers = require('./buffers');
+const EventEmitter = require('events').EventEmitter;
+const Net = require('net');
+const Socks5Client = require('socks5-client');
+const bitcore = require('@bitpay-labs/bitcore-lib-cash');
+const Messages = require('./messages');
+const util = require('util');
+
+const Networks = bitcore.Networks;
+const $ = bitcore.util.preconditions;
 
 /**
  * The Peer constructor will create an instance of Peer to send and receive messages
@@ -33,6 +34,8 @@ var util = require('util');
  * @param {Network} options.network - The network configuration
  * @param {Boolean=} options.relay - An option to disable automatic inventory relaying from the remote peer
  * @param {Socket=} options.socket - An existing connected socket
+ * @param {Socket=} options.subversion - Subversion (user agent) to share with the remote peer
+ * @param {Socket=} options.version - Protocol version to share with the remote peer
 
  * @returns {Peer} A new instance of Peer.
  * @constructor
@@ -70,6 +73,9 @@ function Peer(options) {
   });
 
   this.dataBuffer = new Buffers();
+  
+  this.ownVersion = options.version || undefined;
+  this.ownSubversion = options.subversion || undefined;
 
   this.version = 0;
   this.bestHeight = 0;
@@ -159,12 +165,14 @@ Peer.prototype._addSocketEventHandlers = function() {
 
   this.socket.on('data', function(data) {
     self.dataBuffer.push(data);
-
-    if (self.dataBuffer.length > Peer.MAX_RECEIVE_BUFFER) {
-      // TODO: handle this case better
-      return self.disconnect();
+    try {
+      if (self.dataBuffer.length > Peer.MAX_RECEIVE_BUFFER) {
+        throw new Error('Data buffer exceeded MAX_RECEIVE_BUFFER, disconnecting.');
+      }
+      self._readMessage();
+    } catch (e) {
+      self._onError(e);
     }
-    self._readMessage();
   });
 };
 
@@ -199,7 +207,11 @@ Peer.prototype.sendMessage = function(message) {
  */
 Peer.prototype._sendVersion = function() {
   // todo: include sending local ip address
-  var message = this.messages.Version({relay: this.relay});
+  var message = this.messages.Version({
+    relay: this.relay, subversion:
+    this.ownSubversion,
+    version: this.ownVersion
+  });
   this.versionSent = true;
   this.sendMessage(message);
 };

@@ -1,20 +1,19 @@
 'use strict';
 
-var _ = require('lodash');
-var $ = require('./util/preconditions');
-var BufferUtil = require('./util/buffer');
-var JSUtil = require('./util/js');
+const BufferUtil = require('./util/buffer');
+const JSUtil = require('./util/js');
+const $ = require('./util/preconditions');
 
 function Opcode(num) {
   if (!(this instanceof Opcode)) {
     return new Opcode(num);
   }
 
-  var value;
+  let value;
 
-  if (_.isNumber(num)) {
+  if (typeof num === 'number') {
     value = num;
-  } else if (_.isString(num)) {
+  } else if (typeof num === 'string') {
     value = Opcode.map[num];
   } else {
     throw new TypeError('Unrecognized num type: "' + typeof(num) + '" for Opcode');
@@ -33,13 +32,13 @@ Opcode.fromBuffer = function(buf) {
 };
 
 Opcode.fromNumber = function(num) {
-  $.checkArgument(_.isNumber(num));
+  $.checkArgument(typeof num === 'number');
   return new Opcode(num);
 };
 
 Opcode.fromString = function(str) {
-  $.checkArgument(_.isString(str));
-  var value = Opcode.map[str];
+  $.checkArgument(typeof str === 'string');
+  const value = Opcode.map[str];
   if (typeof value === 'undefined') {
     throw new TypeError('Invalid opcodestr');
   }
@@ -59,7 +58,7 @@ Opcode.prototype.toNumber = function() {
 };
 
 Opcode.prototype.toString = function() {
-  var str = Opcode.reverseMap[this.num];
+  const str = Opcode.reverseMap[this.num];
   if (typeof str === 'undefined') {
     throw new Error('Opcode does not have a string representation');
   }
@@ -67,13 +66,43 @@ Opcode.prototype.toString = function() {
 };
 
 Opcode.smallInt = function(n) {
-  $.checkArgument(_.isNumber(n), 'Invalid Argument: n should be number');
+  $.checkArgument(typeof n === 'number', 'Invalid Argument: n should be number');
   $.checkArgument(n >= 0 && n <= 16, 'Invalid Argument: n must be between 0 and 16');
   if (n === 0) {
     return Opcode('OP_0');
   }
   return new Opcode(Opcode.map.OP_1 + n - 1);
 };
+
+/**
+ * Converts OP_0 - OP_16 to an int
+ * @param {Number} opcode Opcode
+ * @returns {Number}
+ */
+Opcode.decodeOpN = function(opcode) {
+  if (opcode === Opcode.OP_0) {
+    return 0;
+  }
+  $.checkArgument(opcode >= Opcode.OP_1 && opcode <= Opcode.OP_16, new Error('Invalid opcode: ' + JSON.stringify(opcode)));
+  return opcode - (Opcode.OP_1 - 1);
+};
+
+/**
+ * Returns true if given opcode is classified as a "success".
+ * This was taken from commit https://github.com/bitcoin/bitcoin/commit/72422ce396b8eba7b1a72c171c2f07dae691d1b5
+ * @param {Number|String} opcode 
+ * @returns {Boolean}
+ */
+Opcode.isOpSuccess = function(opcode) {
+  if (typeof opcode === 'string' && !parseInt(opcode)) {
+    opcode = Opcode[opcode];
+  }
+  return opcode == 80 || opcode == 98 || (opcode >= 126 && opcode <= 129) ||
+        (opcode >= 131 && opcode <= 134) || (opcode >= 137 && opcode <= 138) ||
+        (opcode >= 141 && opcode <= 142) || (opcode >= 149 && opcode <= 153) ||
+        (opcode >= 187 && opcode <= 254);
+};
+
 
 Opcode.map = {
   // push value
@@ -211,6 +240,9 @@ Opcode.map = {
   OP_NOP9: 184,
   OP_NOP10: 185,
 
+  // Opcode added by BIP 342 (Tapscript)
+  OP_CHECKSIGADD: 186, // 0xba
+
   // template matching params
   OP_PUBKEYHASH: 253,
   OP_PUBKEY: 254,
@@ -219,12 +251,12 @@ Opcode.map = {
 
 Opcode.reverseMap = [];
 
-for (var k in Opcode.map) {
+for (const k in Opcode.map) {
   Opcode.reverseMap[Opcode.map[k]] = k;
 }
 
 // Easier access to opcodes
-_.extend(Opcode, Opcode.map);
+Object.assign(Opcode, Opcode.map);
 
 /**
  * @returns true if opcode is one of OP_0, OP_1, ..., OP_16

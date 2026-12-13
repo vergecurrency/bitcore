@@ -1,7 +1,7 @@
 'use strict';
 
-var bitcore = require('bitcore-lib');
-var Inventory = require('../inventory');
+const bitcore = require('@bitpay-labs/bitcore-lib');
+const Inventory = require('../inventory');
 
 function builder(options) {
   /* jshint maxstatements: 20 */
@@ -19,7 +19,7 @@ function builder(options) {
   options.BlockHeader = options.BlockHeader || bitcore.BlockHeader;
   options.Transaction = options.Transaction || bitcore.Transaction;
   options.MerkleBlock = options.MerkleBlock || bitcore.MerkleBlock;
-  options.protocolVersion = options.protocolVersion || 90009;
+  options.protocolVersion = options.protocolVersion || 70001;
 
   var exported = {
     constructors: {
@@ -52,14 +52,11 @@ function builder(options) {
       alert: 'Alert',
       reject: 'Reject',
       merkleblock: 'MerkleBlock',
-      feefilter: 'FeeFilter',
       filterload: 'FilterLoad',
       filteradd: 'FilterAdd',
       filterclear: 'FilterClear',
       getblocks: 'GetBlocks',
       getheaders: 'GetHeaders',
-      sendheaders: 'SendHeaders',
-      sendcmpct: 'SendCmpct',
       mempool: 'MemPool',
       getaddr: 'GetAddr'
     },

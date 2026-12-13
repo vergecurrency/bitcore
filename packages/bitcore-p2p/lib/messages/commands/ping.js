@@ -1,13 +1,13 @@
 'use strict';
 
-var Message = require('../message');
-var inherits = require('util').inherits;
-var bitcore = require('bitcore-lib');
-var utils = require('../utils');
-var $ = bitcore.util.preconditions;
-var _ = bitcore.deps._;
-var BufferUtil = bitcore.util.buffer;
-var BufferReader = bitcore.encoding.BufferReader;
+const inherits = require('util').inherits;
+const bitcore = require('@bitpay-labs/bitcore-lib');
+const Message = require('../message');
+const utils = require('../utils');
+
+const $ = bitcore.util.preconditions;
+const BufferUtil = bitcore.util.buffer;
+const BufferReader = bitcore.encoding.BufferReader;
 
 /**
  * A message to confirm that a connection is still valid.
@@ -20,7 +20,7 @@ function PingMessage(arg, options) {
   Message.call(this, options);
   this.command = 'ping';
   $.checkArgument(
-    _.isUndefined(arg) || (BufferUtil.isBuffer(arg) && arg.length === 8),
+    arg == null || (BufferUtil.isBuffer(arg) && arg.length === 8),
     'First argument is expected to be an 8 byte buffer'
   );
   this.nonce = arg || utils.getNonce();
@@ -28,7 +28,7 @@ function PingMessage(arg, options) {
 inherits(PingMessage, Message);
 
 PingMessage.prototype.setPayload = function(payload) {
-  var parser = new BufferReader(payload);
+  const parser = new BufferReader(payload);
   this.nonce = parser.read(8);
 
   utils.checkFinished(parser);

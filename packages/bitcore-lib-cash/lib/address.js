@@ -70,8 +70,11 @@ function Address(data, network, type) {
     throw new TypeError('Second argument must be "livenet", "testnet", or "regtest".');
   }
 
-  if (type && (type !== Address.PayToPublicKeyHash && type !== Address.PayToScriptHash)) {
-    throw new TypeError('Third argument must be "pubkeyhash" or "scripthash".');
+  if (type) {
+    if (!Address.isValidType(type)) {
+      throw new TypeError('Third argument must be one of: "' + Address.AllTypes.join('", "') + '".');
+    }
+    type = Address.TypesMap[type.toLowerCase()];
   }
 
   var info = this._classifyArguments(data, network, type);
@@ -104,7 +107,7 @@ Address.prototype._classifyArguments = function(data, network, type) {
   } else if ((data instanceof Buffer || data instanceof Uint8Array) && data.length === 21) {
     return Address._transformBuffer(data, network, type);
   } else if (data instanceof PublicKey) {
-    return Address._transformPublicKey(data);
+    return Address._transformPublicKey(data, network, type);
   } else if (data instanceof Script) {
     return Address._transformScript(data, network);
   } else if (typeof(data) === 'string') {
@@ -116,10 +119,31 @@ Address.prototype._classifyArguments = function(data, network, type) {
   }
 };
 
-/** @static */
+Address.TypesMap = {};
+
 Address.PayToPublicKeyHash = 'pubkeyhash';
-/** @static */
+Address.PayToPublicKeyHashAlt = 'p2pkh';
+Address.TypesMap[Address.PayToPublicKeyHash] = Address.PayToPublicKeyHash;
+Address.TypesMap[Address.PayToPublicKeyHashAlt] = Address.PayToPublicKeyHash;
+Address.isPayToPublicKeyHash = function(type) {
+  return typeof type === 'string' && [Address.PayToPublicKeyHash, Address.PayToPublicKeyHashAlt].includes(type.toLowerCase());
+};
+
 Address.PayToScriptHash = 'scripthash';
+Address.PayToScriptHashAlt = 'p2sh';
+Address.TypesMap[Address.PayToScriptHash] = Address.PayToScriptHash;
+Address.TypesMap[Address.PayToScriptHashAlt] = Address.PayToScriptHash;
+Address.isPayToScriptHash = function(type) {
+  return typeof type === 'string' && [Address.PayToScriptHash, Address.PayToScriptHashAlt].includes(type.toLowerCase());
+};
+
+Address.isValidType = function(type) {
+  return Address.isPayToPublicKeyHash(type) ||
+    Address.isPayToScriptHash(type);
+};
+
+Address.AllTypes = Object.keys(Address.TypesMap);
+
 
 /**
  * @param {Buffer} hash - An instance of a hash Buffer
@@ -206,7 +230,7 @@ Address._transformBuffer = function(buffer, network, type) {
     throw new TypeError('Unknown network');
   }
 
-  if (!bufferVersion.network || (networkObj && networkObj !== bufferVersion.network)) {
+  if (!bufferVersion.network || (networkObj && networkObj.xpubkey !== bufferVersion.network.xpubkey)) {
     throw new TypeError('Address has mismatched network type.');
   }
 
@@ -215,7 +239,7 @@ Address._transformBuffer = function(buffer, network, type) {
   }
 
   info.hashBuffer = buffer.slice(1);
-  info.network = bufferVersion.network;
+  info.network = networkObj || bufferVersion.network;
   info.type = bufferVersion.type;
   return info;
 };
@@ -224,16 +248,21 @@ Address._transformBuffer = function(buffer, network, type) {
  * Internal function to transform a {@link PublicKey}
  *
  * @param {PublicKey} pubkey - An instance of PublicKey
+ * @param {string} network - mainnet, testnet, or regtest
+ * @param {string} type - Either 'pubkeyhash' or 'scripthash'
  * @returns {Object} An object with keys: hashBuffer, type
  * @private
  */
-Address._transformPublicKey = function(pubkey) {
+Address._transformPublicKey = function(pubkey, network, type) {
   var info = {};
   if (!(pubkey instanceof PublicKey)) {
     throw new TypeError('Address must be an instance of PublicKey.');
   }
   info.hashBuffer = Hash.sha256ripemd160(pubkey.toBuffer());
-  info.type = Address.PayToPublicKeyHash;
+  // NOTE: simple, single-sig, pubkey => P2SH is not completely supported in bitcore-lib-cash due
+  //  to it being unconventional in BCH (unlike BTC and LTC)
+  // TODO: either prohibit it or implement full support with a warning that it's highly unusual
+  info.type = type || Address.PayToPublicKeyHash;
   return info;
 };
 
@@ -268,6 +297,20 @@ Address._transformScript = function(script, network) {
 Address.createMultisig = function(publicKeys, threshold, network) {
   network = network || publicKeys[0].network || Networks.defaultNetwork;
   return Address.payingTo(Script.buildMultisigOut(publicKeys, threshold), network);
+};
+
+/**
+ * Creates a P2SH Zero-Confirmation Escrow (ZCE) address from a set of input public keys and a reclaim public key.
+ *
+ * @param {Array} inputPublicKeys - the set of public keys needed to sign all inputs in a ZCE transaction
+ * @param {PublicKey} reclaimPublicKey - the public key required to reclaim the escrow
+ * @param {String|Network} network - either a Network instance, 'livenet', or 'testnet'
+ * @return {Address}
+ */
+ Address.createEscrow = function(inputPublicKeys, reclaimPublicKey, network) {
+  const zceRedeemScript = Script.buildEscrowOut(inputPublicKeys, reclaimPublicKey);
+  network = network || reclaimPublicKey.network || Networks.defaultNetwork;
+  return Address.payingTo(zceRedeemScript, network);
 };
 
 function decodeCashAddress(address) {
@@ -355,7 +398,7 @@ function decodeCashAddress(address) {
   //return { prefix, type, hash };
 //console.log('[address.js.339]', hash); //TODO
 
-  info.hashBuffer = new Buffer(hash);
+  info.hashBuffer = Buffer.from(hash);
   info.network = network;
   info.type = type;
   return info;
@@ -379,6 +422,11 @@ Address._transformString = function(data, network, type) {
   if (data.length < 34){
     throw new Error('Invalid Address string provided');
   }
+
+  if(data.length > 100) {
+    throw new TypeError('address string is too long');
+  }
+
   data = data.trim();
   var networkObj = Networks.get(network);
 
@@ -388,7 +436,7 @@ Address._transformString = function(data, network, type) {
 
   if (data.length > 35){
     var info = decodeCashAddress(data);
-    if (!info.network || (networkObj && networkObj.name !== info.network.name)) {
+    if (!info.network || (networkObj && networkObj.prefix !== info.network.prefix)) {
       throw new TypeError('Address has mismatched network type.');
     }
     if (!info.type || (type && type !== info.type)) {
@@ -407,11 +455,12 @@ Address._transformString = function(data, network, type) {
  * Instantiate an address from a PublicKey instance
  *
  * @param {PublicKey} data
- * @param {String|Network} network - either a Network instance, 'livenet', or 'testnet'
+ * @param {Network|string} network - either a Network instance, 'livenet', or 'testnet'
+ * @param {string} type - 'pubkeyhash' (default) or 'scripthash'
  * @returns {Address} A new valid and frozen instance of an Address
  */
-Address.fromPublicKey = function(data, network) {
-  var info = Address._transformPublicKey(data);
+Address.fromPublicKey = function(data, network, type) {
+  var info = Address._transformPublicKey(data, network, type);
   network = network || Networks.defaultNetwork;
   return new Address(info.hashBuffer, network, info.type);
 };
@@ -581,7 +630,7 @@ Address.prototype.isPayToScriptHash = function() {
  * @returns {Buffer} Bitcoin address buffer
  */
 Address.prototype.toBuffer = function() {
-  var version = new Buffer([this.network[this.type]]);
+  var version = Buffer.from([this.network[this.type]]);
   var buf = Buffer.concat([version, this.hashBuffer]);
   return buf;
 };
@@ -615,7 +664,7 @@ Address.prototype.inspect = function() {
  */
 
 Address.prototype.toCashBuffer = function() {
-  var version = new Buffer([this.network[this.type]]);
+  var version = Buffer.from([this.network[this.type]]);
   var buf = Buffer.concat([version, this.hashBuffer]);
   return buf;
 };

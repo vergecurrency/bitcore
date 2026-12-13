@@ -1,13 +1,21 @@
 {
   "compilerOptions": {
-    "target": "ES2017",
+    "target": "ES2020",
     "module": "commonjs",
-    "lib": ["es2017", "esnext", "esnext.asynciterable"],
+    "lib": [
+      "ES2020",
+      "esnext",
+      "esnext.asynciterable",
+      "ES2022",
+      "DOM"
+    ],
+    "downlevelIteration": true,
     "allowJs": true,
     "sourceMap": true,
-    "outDir": "build/src",
+    "outDir": "build",
     "strict": true,
     "noImplicitAny": false,
+    "skipLibCheck": true,
     "strictNullChecks": true,
     "strictFunctionTypes": true,
     "strictPropertyInitialization": true,
@@ -16,9 +24,15 @@
     "noUnusedParameters": true,
     "noImplicitReturns": true,
     "noFallthroughCasesInSwitch": true,
-    "types": ["mocha"],
+    "types": [
+      "mocha"
+    ],
     "esModuleInterop": true,
     "experimentalDecorators": true
   },
-  "include": ["./src/**/*"]
+  "include": [
+    "./src/**/*",
+    "./scripts/**/*",
+    "./test/**/*"
+  ]
 }

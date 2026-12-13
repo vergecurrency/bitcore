@@ -1,17 +1,17 @@
 'use strict';
 
-var bitcore = require('bitcore-lib');
-var BN = bitcore.crypto.BN;
-var unorm = require('unorm');
-var _ = bitcore.deps._;
+const bitcore = require('@bitpay-labs/bitcore-lib');
+const unorm = require('unorm');
+const errors = require('./errors');
+const pbkdf2 = require('./pbkdf2');
 
-var pbkdf2 = require('./pbkdf2');
-var errors = require('./errors');
+const BN = bitcore.crypto.BN;
+const Hash = bitcore.crypto.Hash;
+const Random = bitcore.crypto.Random;
+const Network = bitcore.Networks;
+const HDErrors = bitcore.errors.HDPrivateKey;
 
-var Hash = bitcore.crypto.Hash;
-var Random = bitcore.crypto.Random;
-
-var $ = bitcore.util.preconditions;
+const $ = bitcore.util.preconditions;
 
 
 /**
@@ -35,25 +35,25 @@ var $ = bitcore.util.preconditions;
  * @returns {Mnemonic} A new instance of Mnemonic
  * @constructor
  */
-var Mnemonic = function(data, wordlist) {
+const Mnemonic = function(data, wordlist) {
   if (!(this instanceof Mnemonic)) {
     return new Mnemonic(data, wordlist);
   }
 
-  if (_.isArray(data)) {
+  if (Array.isArray(data)) {
     wordlist = data;
     data = null;
   }
 
 
   // handle data overloading
-  var ent, phrase, seed;
+  let ent, phrase, seed;
   if (Buffer.isBuffer(data)) {
     seed = data;
     ent = seed.length * 8;
-  } else if (_.isString(data)) {
+  } else if (typeof data === 'string') {
     phrase = unorm.nfkd(data);
-  } else if (_.isNumber(data)) {
+  } else if (typeof data === 'number') {
     ent = data;
   } else if (data) {
     throw new bitcore.errors.InvalidArgument('data', 'Must be a Buffer, a string or an integer');
@@ -82,6 +82,9 @@ var Mnemonic = function(data, wordlist) {
   }
 
   phrase = phrase || Mnemonic._mnemonic(ent, wordlist);
+
+  // this fixes spacing in JP
+  phrase = unorm.nfkd(phrase);
 
   Object.defineProperty(this, 'wordlist', {
     configurable: false,
@@ -116,22 +119,22 @@ Mnemonic.isValid = function(mnemonic, wordlist) {
     return false;
   }
 
-  var words = mnemonic.split(' ');
-  var bin = '';
-  for (var i = 0; i < words.length; i++) {
-    var ind = wordlist.indexOf(words[i]);
+  const words = mnemonic.split(' ');
+  let bin = '';
+  for (let i = 0; i < words.length; i++) {
+    const ind = wordlist.indexOf(words[i]);
     if (ind < 0) return false;
     bin = bin + ('00000000000' + ind.toString(2)).slice(-11);
   }
 
-  var cs = bin.length / 33;
-  var hash_bits = bin.slice(-cs);
-  var nonhash_bits = bin.slice(0, bin.length - cs);
-  var buf = new Buffer(nonhash_bits.length / 8);
-  for (i = 0; i < nonhash_bits.length / 8; i++) {
+  const cs = bin.length / 33;
+  const hash_bits = bin.slice(-cs);
+  const nonhash_bits = bin.slice(0, bin.length - cs);
+  const buf = Buffer.alloc(nonhash_bits.length / 8);
+  for (let i = 0; i < nonhash_bits.length / 8; i++) {
     buf.writeUInt8(parseInt(bin.slice(i * 8, (i + 1) * 8), 2), i);
   }
-  var expected_hash_bits = Mnemonic._entropyChecksum(buf);
+  const expected_hash_bits = Mnemonic._entropyChecksum(buf);
   return expected_hash_bits === hash_bits;
 };
 
@@ -143,9 +146,9 @@ Mnemonic.isValid = function(mnemonic, wordlist) {
  * @returns {boolean}
  */
 Mnemonic._belongsToWordlist = function(mnemonic, wordlist) {
-  var words = unorm.nfkd(mnemonic).split(' ');
-  for (var i = 0; i < words.length; i++) {
-    var ind = wordlist.indexOf(words[i]);
+  const words = unorm.nfkd(mnemonic).split(' ');
+  for (let i = 0; i < words.length; i++) {
+    const ind = wordlist.indexOf(words[i]);
     if (ind < 0) return false;
   }
   return true;
@@ -160,9 +163,9 @@ Mnemonic._belongsToWordlist = function(mnemonic, wordlist) {
 Mnemonic._getDictionary = function(mnemonic) {
   if (!mnemonic) return null;
 
-  var dicts = Object.keys(Mnemonic.Words);
-  for (var i = 0; i < dicts.length; i++) {
-    var key = dicts[i];
+  const dicts = Object.keys(Mnemonic.Words);
+  for (let i = 0; i < dicts.length; i++) {
+    const key = dicts[i];
     if (Mnemonic._belongsToWordlist(mnemonic, Mnemonic.Words[key])) {
       return Mnemonic.Words[key];
     }
@@ -190,7 +193,7 @@ Mnemonic.prototype.toSeed = function(passphrase) {
  */
 Mnemonic.fromSeed = function(seed, wordlist) {
   $.checkArgument(Buffer.isBuffer(seed), 'seed must be a Buffer.');
-  $.checkArgument(_.isArray(wordlist) || _.isString(wordlist), 'wordlist must be a string or an array.');
+  $.checkArgument(Array.isArray(wordlist) || typeof wordlist === 'string', 'wordlist must be a string or an array.');
   return new Mnemonic(seed, wordlist);
 };
 
@@ -201,12 +204,48 @@ Mnemonic.fromSeed = function(seed, wordlist) {
  *
  * @param {String=} [passphrase]
  * @param {Network|String|number=} [network] - The network: 'livenet' or 'testnet'
+ * @param {String=} [keyType] - The type of key used to compute HMAC-SHA512. Default 'Bitcoin'. Other options include ed25519
  * @returns {HDPrivateKey}
  */
-Mnemonic.prototype.toHDPrivateKey = function(passphrase, network) {
-  var seed = this.toSeed(passphrase);
-  return bitcore.HDPrivateKey.fromSeed(seed, network);
+Mnemonic.prototype.toHDPrivateKey = function(passphrase, network, keyType) {
+  const MINIMUM_ENTROPY_BITS = 128;
+  const BITS_TO_BYTES = 1 / 8;
+  const MAXIMUM_ENTROPY_BITS = 512;
+  let hexa = this.toSeed(passphrase);
+  let key = 'Bitcoin seed';
+
+  if ((typeof hexa === 'string' || hexa instanceof String) && /^[0-9a-fA-F]+$/.test(hexa)) {
+    hexa = Buffer.from(hexa, 'hex');
+  }
+  if (!Buffer.isBuffer(hexa)) {
+    throw new HDErrors.InvalidEntropyArgument(hexa);
+  }
+  if (keyType && !Mnemonic.validKeyTypes.includes(keyType)) {
+    throw new Error(`Invalid Key Type: ${keyType}`);
+  }
+  if (keyType) {
+    key = `${keyType} seed`;
+  }
+  if (hexa.length < MINIMUM_ENTROPY_BITS * BITS_TO_BYTES) {
+    throw new HDErrors.InvalidEntropyArgument.NotEnoughEntropy(hexa);
+  }
+  if (hexa.length > MAXIMUM_ENTROPY_BITS * BITS_TO_BYTES) {
+    throw new HDErrors.InvalidEntropyArgument.TooMuchEntropy(hexa);
+  }
+   
+  const hash = Hash.sha512hmac(hexa, Buffer.from(key));
+
+  return new bitcore.HDPrivateKey({
+    network: Network.get(network) || Network.defaultNetwork,
+    depth: 0,
+    parentFingerPrint: 0,
+    childIndex: 0,
+    privateKey: hash.slice(0, 32),
+    chainCode: hash.slice(32, 64)
+  });
 };
+
+Mnemonic.validKeyTypes = ['Bitcoin', 'ed25519'];
 
 /**
  * Will return a the string representation of the mnemonic
@@ -234,7 +273,7 @@ Mnemonic.prototype.inspect = function() {
  * @returns {String} Mnemonic string
  */
 Mnemonic._mnemonic = function(ENT, wordlist) {
-  var buf = Random.getRandomBuffer(ENT / 8);
+  const buf = Random.getRandomBuffer(ENT / 8);
   return Mnemonic._entropy2mnemonic(buf, wordlist);
 };
 
@@ -246,8 +285,8 @@ Mnemonic._mnemonic = function(ENT, wordlist) {
  * @returns {String} Mnemonic string
  */
 Mnemonic._entropy2mnemonic = function(entropy, wordlist) {
-  var bin = '';
-  for (var i = 0; i < entropy.length; i++) {
+  let bin = '';
+  for (let i = 0; i < entropy.length; i++) {
     bin = bin + ('00000000' + entropy[i].toString(2)).slice(-8);
   }
 
@@ -255,12 +294,12 @@ Mnemonic._entropy2mnemonic = function(entropy, wordlist) {
   if (bin.length % 11 !== 0) {
     throw new errors.InvalidEntropy(bin);
   }
-  var mnemonic = [];
-  for (i = 0; i < bin.length / 11; i++) {
-    var wi = parseInt(bin.slice(i * 11, (i + 1) * 11), 2);
+  const mnemonic = [];
+  for (let i = 0; i < bin.length / 11; i++) {
+    const wi = parseInt(bin.slice(i * 11, (i + 1) * 11), 2);
     mnemonic.push(wordlist[wi]);
   }
-  var ret;
+  let ret;
   if (wordlist === Mnemonic.Words.JAPANESE) {
     ret = mnemonic.join('\u3000');
   } else {
@@ -277,18 +316,18 @@ Mnemonic._entropy2mnemonic = function(entropy, wordlist) {
  * @private
  */
 Mnemonic._entropyChecksum = function(entropy) {
-  var hash = Hash.sha256(entropy);
-  var bits = entropy.length * 8;
-  var cs = bits / 32;
+  const hash = Hash.sha256(entropy);
+  const bits = entropy.length * 8;
+  const cs = bits / 32;
 
-  var hashbits = new BN(hash.toString('hex'), 16).toString(2);
+  let hashbits = new BN(hash.toString('hex'), 16).toString(2);
 
   // zero pad the hash bits
   while (hashbits.length % 256 !== 0) {
     hashbits = '0' + hashbits;
   }
 
-  var checksum = hashbits.slice(0, cs);
+  const checksum = hashbits.slice(0, cs);
 
   return checksum;
 };

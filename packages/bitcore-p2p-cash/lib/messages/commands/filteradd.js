@@ -1,14 +1,14 @@
 'use strict';
 
-var Message = require('../message');
-var inherits = require('util').inherits;
-var bitcore = require('bitcore-lib-cash');
-var utils = require('../utils');
-var BufferUtil = bitcore.util.buffer;
-var BufferWriter = bitcore.encoding.BufferWriter;
-var BufferReader = bitcore.encoding.BufferReader;
-var $ = bitcore.util.preconditions;
-var _ = bitcore.deps._;
+const inherits = require('util').inherits;
+const bitcore = require('@bitpay-labs/bitcore-lib-cash');
+const Message = require('../message');
+const utils = require('../utils');
+
+const BufferUtil = bitcore.util.buffer;
+const BufferWriter = bitcore.encoding.BufferWriter;
+const BufferReader = bitcore.encoding.BufferReader;
+const $ = bitcore.util.preconditions;
 
 /**
  * Request peer to add data to a bloom filter already set by 'filterload'
@@ -21,7 +21,7 @@ function FilteraddMessage(arg, options) {
   Message.call(this, options);
   this.command = 'filteradd';
   $.checkArgument(
-    _.isUndefined(arg) || BufferUtil.isBuffer(arg),
+    arg == null || BufferUtil.isBuffer(arg),
     'First argument is expected to be a Buffer or undefined'
   );
   this.data = arg || BufferUtil.EMPTY_BUFFER;
@@ -30,13 +30,13 @@ inherits(FilteraddMessage, Message);
 
 FilteraddMessage.prototype.setPayload = function(payload) {
   $.checkArgument(payload);
-  var parser = new BufferReader(payload);
+  const parser = new BufferReader(payload);
   this.data = parser.readVarLengthBuffer();
   utils.checkFinished(parser);
 };
 
 FilteraddMessage.prototype.getPayload = function() {
-  var bw = new BufferWriter();
+  const bw = new BufferWriter();
   bw.writeVarintNum(this.data.length);
   bw.write(this.data);
   return bw.concat();

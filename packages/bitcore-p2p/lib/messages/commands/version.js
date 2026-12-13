@@ -1,14 +1,14 @@
 'use strict';
 
-var Message = require('../message');
-var inherits = require('util').inherits;
-var bitcore = require('bitcore-lib');
-var BufferWriter = bitcore.encoding.BufferWriter;
-var BufferReader = bitcore.encoding.BufferReader;
-var BN = bitcore.crypto.BN;
+const Message = require('../message');
+const inherits = require('util').inherits;
+const bitcore = require('@bitpay-labs/bitcore-lib');
+const utils = require('../utils');
+const packageInfo = require('../../../package.json');
 
-var utils = require('../utils');
-var packageInfo = require('../../../package.json');
+const BufferWriter = bitcore.encoding.BufferWriter;
+const BufferReader = bitcore.encoding.BufferReader;
+const BN = bitcore.crypto.BN;
 
 /**
  * The version message is used on connection creation to advertise
@@ -33,10 +33,13 @@ function VersionMessage(arg, options) {
   }
   Message.call(this, options);
   this.command = 'version';
+  this.verge = options.verge === true;
   this.version = arg.version || options.protocolVersion;
   this.nonce = arg.nonce || utils.getNonce();
   this.services = arg.services || new BN(1, 10);
   this.timestamp = arg.timestamp || new Date();
+  this.addrMe = arg.addrMe;
+  this.addrYou = arg.addrYou;
   this.subversion = arg.subversion || '/bitcore:' + packageInfo.version + '/';
   this.startHeight = arg.startHeight || 0;
   this.relay = arg.relay === false ? false : true;
@@ -49,18 +52,9 @@ VersionMessage.prototype.setPayload = function(payload) {
   this.services = parser.readUInt64LEBN();
   this.timestamp = new Date(parser.readUInt64LEBN().toNumber() * 1000);
 
-  this.addrMe = {
-    time: parser.readUInt32LE(),
-    services: parser.readUInt64LEBN(),
-    ip: this.version < 90009 ? utils.parseIP(parser) : parser.read(41),
-    port: parser.readUInt16BE()
-  };
-  this.addrYou = {
-    time: parser.readUInt32LE(),
-    services: parser.readUInt64LEBN(),
-    ip: this.version < 90009 ? utils.parseIP(parser) : parser.read(41),
-    port: parser.readUInt16BE()
-  };
+  const vergeIpLength = this.verge ? (this.version >= 90009 ? 41 : 16) : 0;
+  this.addrMe = utils.parseAddr(parser, vergeIpLength, this.verge);
+  this.addrYou = utils.parseAddr(parser, vergeIpLength, this.verge);
   this.nonce = parser.read(8);
   this.subversion = parser.readVarLengthBuffer().toString();
   this.startHeight = parser.readUInt32LE();
@@ -78,15 +72,16 @@ VersionMessage.prototype.getPayload = function() {
   bw.writeUInt32LE(this.version);
   bw.writeUInt64LEBN(this.services);
 
-  var timestampBuffer = new Buffer(Array(8));
+  var timestampBuffer = Buffer.from(Array(8));
   timestampBuffer.writeUInt32LE(Math.round(this.timestamp.getTime() / 1000), 0);
   bw.write(timestampBuffer);
 
-  utils.writeAddr(this.addrMe, bw);
-  utils.writeAddr(this.addrYou, bw);
+  const vergeIpLength = this.verge ? (this.version >= 90009 ? 41 : 16) : 0;
+  utils.writeAddr(this.addrMe, bw, vergeIpLength, this.verge);
+  utils.writeAddr(this.addrYou, bw, vergeIpLength, this.verge);
   bw.write(this.nonce);
   bw.writeVarintNum(this.subversion.length);
-  bw.write(new Buffer(this.subversion, 'ascii'));
+  bw.write(Buffer.from(this.subversion, 'ascii'));
   bw.writeUInt32LE(this.startHeight);
   bw.writeUInt8(this.relay);
 

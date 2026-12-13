@@ -1,14 +1,8 @@
-import * as winston from 'winston';
+import { createLogger, formatTimestamp, timestamp } from '@bitpay-labs/bitcore-logging';
 import parseArgv from './utils/parseArgv';
-let args = parseArgv([], ['DEBUG']);
-const logLevel = args.DEBUG ? 'debug' : 'info';
-const logger = new winston.Logger({
-  transports: [
-    new winston.transports.Console({
-      colorize: true,
-      level: logLevel
-    })
-  ]
-});
 
+const args = parseArgv([], [{ arg: 'DEBUG', type: 'bool' }]);
+export const logger = createLogger({ prefix: 'BCN', debug: args.DEBUG });
+export const transports = logger.transports;
+export { formatTimestamp, timestamp };
 export default logger;

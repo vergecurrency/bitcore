@@ -2,7 +2,7 @@
 
 var _ = require('lodash');
 
-var bitcore = require('bitcore-lib');
+var bitcore = require('bitcore-lib-xvg');
 var Address = require('./address');
 var inherits = require('util').inherits;
 
@@ -10,6 +10,21 @@ function Transaction() {
   bitcore.Transaction.apply(this, arguments);
 }
 inherits(Transaction, bitcore.Transaction);
+
+Transaction.fromProposal = function(proposal) {
+  var tx = new Transaction();
+  tx.timestamp = proposal.timestamp ?? proposal.createdOn;
+  if (proposal.posActivationHeight !== undefined) {
+    tx.setVersion(bitcore.Transaction.POS_REPLAY_PROTECTED_VERSION);
+    tx.setSigningContext(proposal.network, proposal.posActivationHeight);
+  } else {
+    tx.setVersion(proposal.version >= 4 ? 2 : 1);
+  }
+  if (proposal.version >= 4 && proposal.lockUntilBlockHeight) {
+    tx.lockUntilBlockHeight(proposal.lockUntilBlockHeight);
+  }
+  return tx;
+};
 
 
 /**
@@ -22,7 +37,10 @@ Transaction.getEphemeral = function(output) {
   if (!output.script.isDataOut()) {
     throw new Error('output must have an OP_RETURN script');
   }
-  var data = output.script.chunks[1].buf.slice(5);
+  var data = output.script.chunks[1].buf;
+  if (data.length === 38) {
+    data = data.slice(5);
+  }
   return new bitcore.PublicKey(data);
 };
 
@@ -57,13 +75,9 @@ Transaction.prototype.to = function(address, amount, ephemeralPrivateKey, stealt
   }
 
   var ephemeral = new bitcore.PrivateKey(ephemeralPrivateKey);
-  var metadata = bitcore.util.buffer.concat([
-    // new Buffer([6, 0, 0, 0, 0]),
-    ephemeral.publicKey.toDER()
-  ]);
-
-  this.to(address, amount);
-  this.addData(metadata);
+  var paymentAddress = Address.isValid(address) ? new Address(address).toPaymentAddress(ephemeral) : address;
+  this.to(paymentAddress, amount);
+  this.addData(ephemeral.publicKey.toDER());
 
   return this;
 };

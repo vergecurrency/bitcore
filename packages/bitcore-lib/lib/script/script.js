@@ -1,19 +1,18 @@
 'use strict';
 
-var Address = require('../address');
-var BufferReader = require('../encoding/bufferreader');
-var BufferWriter = require('../encoding/bufferwriter');
-var Hash = require('../crypto/hash');
-var Opcode = require('../opcode');
-var PublicKey = require('../publickey');
-var Signature = require('../crypto/signature');
-var Networks = require('../networks');
-var $ = require('../util/preconditions');
-var _ = require('lodash');
-var errors = require('../errors');
-var buffer = require('buffer');
-var BufferUtil = require('../util/buffer');
-var JSUtil = require('../util/js');
+const Address = require('../address');
+const Hash = require('../crypto/hash');
+const Signature = require('../crypto/signature');
+const TaggedHash = require('../crypto/taggedhash');
+const BufferReader = require('../encoding/bufferreader');
+const BufferWriter = require('../encoding/bufferwriter');
+const errors = require('../errors');
+const Networks = require('../networks');
+const Opcode = require('../opcode');
+const PublicKey = require('../publickey');
+const BufferUtil = require('../util/buffer');
+const JSUtil = require('../util/js');
+const $ = require('../util/preconditions');
 
 /**
  * A bitcoin transaction script. Each transaction's inputs and outputs
@@ -24,7 +23,7 @@ var JSUtil = require('../util/js');
  * @constructor
  * @param {Object|string|Buffer=} from optional data to populate script
  */
-var Script = function Script(from) {
+const Script = function Script(from) {
   if (!(this instanceof Script)) {
     return new Script(from);
   }
@@ -36,30 +35,31 @@ var Script = function Script(from) {
     return Script.fromAddress(from);
   } else if (from instanceof Script) {
     return Script.fromBuffer(from.toBuffer());
-  } else if (_.isString(from)) {
+  } else if (typeof from === 'string') {
     return Script.fromString(from);
-  } else if (_.isObject(from) && _.isArray(from.chunks)) {
+  } else if (typeof from === 'object' && from && Array.isArray(from.chunks)) {
     this.set(from);
   }
 };
 
+
 Script.prototype.set = function(obj) {
-  $.checkArgument(_.isObject(obj));
-  $.checkArgument(_.isArray(obj.chunks));
+  $.checkArgument(typeof obj === 'object' && obj !== null);
+  $.checkArgument(Array.isArray(obj.chunks));
   this.chunks = obj.chunks;
   return this;
 };
 
 Script.fromBuffer = function(buffer) {
-  var script = new Script();
+  const script = new Script();
   script.chunks = [];
 
-  var br = new BufferReader(buffer);
+  const br = new BufferReader(buffer);
   while (!br.finished()) {
     try {
-      var opcodenum = br.readUInt8();
+      const opcodenum = br.readUInt8();
 
-      var len, buf;
+      let len, buf;
       if (opcodenum > 0 && opcodenum < Opcode.OP_PUSHDATA1) {
         len = opcodenum;
         script.chunks.push({
@@ -91,6 +91,15 @@ Script.fromBuffer = function(buffer) {
           len: len,
           opcodenum: opcodenum
         });
+      } else if (Opcode.isOpSuccess(opcodenum)) {
+        // OP_SUCCESSx processing overrides everything, including stack element size limits
+        buf = br.readAll();
+        len = buf.length;
+        script.chunks.push({
+          buf: buf,
+          len: len,
+          opcodenum: opcodenum
+        });
       } else {
         script.chunks.push({
           opcodenum: opcodenum
@@ -108,11 +117,11 @@ Script.fromBuffer = function(buffer) {
 };
 
 Script.prototype.toBuffer = function() {
-  var bw = new BufferWriter();
+  const bw = new BufferWriter();
 
-  for (var i = 0; i < this.chunks.length; i++) {
-    var chunk = this.chunks[i];
-    var opcodenum = chunk.opcodenum;
+  for (let i = 0; i < this.chunks.length; i++) {
+    const chunk = this.chunks[i];
+    const opcodenum = chunk.opcodenum;
     bw.writeUInt8(chunk.opcodenum);
     if (chunk.buf) {
       if (opcodenum < Opcode.OP_PUSHDATA1) {
@@ -126,6 +135,9 @@ Script.prototype.toBuffer = function() {
       } else if (opcodenum === Opcode.OP_PUSHDATA4) {
         bw.writeUInt32LE(chunk.len);
         bw.write(chunk.buf);
+      } else {
+        // Could reach here if opcodenum is OP_SUCCESSx (see comment in .fromBuffer)
+        bw.write(chunk.buf);
       }
     }
   }
@@ -134,18 +146,18 @@ Script.prototype.toBuffer = function() {
 };
 
 Script.fromASM = function(str) {
-  var script = new Script();
+  const script = new Script();
   script.chunks = [];
 
-  var tokens = str.split(' ');
-  var i = 0;
+  const tokens = str.split(' ');
+  let i = 0;
   while (i < tokens.length) {
-    var token = tokens[i];
-    var opcode = Opcode(token);
-    var opcodenum = opcode.toNumber();
+    const token = tokens[i];
+    const opcode = Opcode(token);
+    const opcodenum = opcode.toNumber();
 
-    if (_.isUndefined(opcodenum)) {
-      var buf = Buffer.from(tokens[i], 'hex');
+    if (opcodenum == null) {
+      const buf = Buffer.from(tokens[i], 'hex');
       script.chunks.push({
         buf: buf,
         len: buf.length,
@@ -172,24 +184,24 @@ Script.fromASM = function(str) {
 };
 
 Script.fromHex = function(str) {
-  return new Script(new buffer.Buffer(str, 'hex'));
+  return new Script(Buffer.from(str, 'hex'));
 };
 
 Script.fromString = function(str) {
   if (JSUtil.isHexa(str) || str.length === 0) {
-    return new Script(new buffer.Buffer(str, 'hex'));
+    return new Script(Buffer.from(str, 'hex'));
   }
-  var script = new Script();
+  const script = new Script();
   script.chunks = [];
 
-  var tokens = str.split(' ');
-  var i = 0;
+  const tokens = str.split(' ');
+  let i = 0;
   while (i < tokens.length) {
-    var token = tokens[i];
-    var opcode = Opcode(token);
-    var opcodenum = opcode.toNumber();
+    const token = tokens[i];
+    const opcode = Opcode(token);
+    let opcodenum = opcode.toNumber();
 
-    if (_.isUndefined(opcodenum)) {
+    if (opcodenum == null) {
       opcodenum = parseInt(token);
       if (opcodenum > 0 && opcodenum < Opcode.OP_PUSHDATA1) {
         script.chunks.push({
@@ -224,9 +236,9 @@ Script.fromString = function(str) {
 };
 
 Script.prototype._chunkToString = function(chunk, type) {
-  var opcodenum = chunk.opcodenum;
-  var asm = (type === 'asm');
-  var str = '';
+  const opcodenum = chunk.opcodenum;
+  const asm = (type === 'asm');
+  let str = '';
   if (!chunk.buf) {
     // no data chunk
     if (typeof Opcode.reverseMap[opcodenum] !== 'undefined') {
@@ -236,7 +248,7 @@ Script.prototype._chunkToString = function(chunk, type) {
         if (opcodenum === 0) {
           // OP_0 -> 0
           str = str + ' 0';
-        } else if(opcodenum === 79) {
+        } else if (opcodenum === 79) {
           // OP_1NEGATE -> 1
           str = str + ' -1';
         } else {
@@ -246,7 +258,7 @@ Script.prototype._chunkToString = function(chunk, type) {
         str = str + ' ' + Opcode(opcodenum).toString();
       }
     } else {
-      var numstr = opcodenum.toString(16);
+      let numstr = opcodenum.toString(16);
       if (numstr.length % 2 !== 0) {
         numstr = '0' + numstr;
       }
@@ -275,9 +287,9 @@ Script.prototype._chunkToString = function(chunk, type) {
 };
 
 Script.prototype.toASM = function() {
-  var str = '';
-  for (var i = 0; i < this.chunks.length; i++) {
-    var chunk = this.chunks[i];
+  let str = '';
+  for (let i = 0; i < this.chunks.length; i++) {
+    const chunk = this.chunks[i];
     str += this._chunkToString(chunk, 'asm');
   }
 
@@ -285,9 +297,9 @@ Script.prototype.toASM = function() {
 };
 
 Script.prototype.toString = function() {
-  var str = '';
-  for (var i = 0; i < this.chunks.length; i++) {
-    var chunk = this.chunks[i];
+  let str = '';
+  for (let i = 0; i < this.chunks.length; i++) {
+    const chunk = this.chunks[i];
     str += this._chunkToString(chunk);
   }
 
@@ -322,15 +334,15 @@ Script.prototype.isPublicKeyHashOut = function() {
  */
 Script.prototype.isPublicKeyHashIn = function() {
   if (this.chunks.length === 2) {
-    var signatureBuf = this.chunks[0].buf;
-    var pubkeyBuf = this.chunks[1].buf;
+    const signatureBuf = this.chunks[0].buf;
+    const pubkeyBuf = this.chunks[1].buf;
     if (signatureBuf &&
         signatureBuf.length &&
         signatureBuf[0] === 0x30 &&
         pubkeyBuf &&
         pubkeyBuf.length
-       ) {
-      var version = pubkeyBuf[0];
+    ) {
+      const version = pubkeyBuf[0];
       if ((version === 0x04 ||
            version === 0x06 ||
            version === 0x07) && pubkeyBuf.length === 65) {
@@ -349,8 +361,15 @@ Script.prototype.getPublicKey = function() {
 };
 
 Script.prototype.getPublicKeyHash = function() {
-  $.checkState(this.isPublicKeyHashOut(), 'Can\'t retrieve PublicKeyHash from a non-PKH output');
-  return this.chunks[2].buf;
+  if (this.isPublicKeyHashOut()) {
+    return this.chunks[2].buf;
+  } else if (this.isWitnessPublicKeyHashOut()) {
+    return this.chunks[1].buf;
+  } else if (this.isTaproot()) {
+    return this.chunks[1].buf;
+  } else {
+    throw new Error('Can\'t retrieve PublicKeyHash from a non-PKH output');
+  }
 };
 
 /**
@@ -361,9 +380,9 @@ Script.prototype.isPublicKeyOut = function() {
       this.chunks[0].buf &&
       this.chunks[0].buf.length &&
       this.chunks[1].opcodenum === Opcode.OP_CHECKSIG) {
-    var pubkeyBuf = this.chunks[0].buf;
-    var version = pubkeyBuf[0];
-    var isVersion = false;
+    const pubkeyBuf = this.chunks[0].buf;
+    const version = pubkeyBuf[0];
+    let isVersion = false;
     if ((version === 0x04 ||
          version === 0x06 ||
          version === 0x07) && pubkeyBuf.length === 65) {
@@ -383,7 +402,7 @@ Script.prototype.isPublicKeyOut = function() {
  */
 Script.prototype.isPublicKeyIn = function() {
   if (this.chunks.length === 1) {
-    var signatureBuf = this.chunks[0].buf;
+    const signatureBuf = this.chunks[0].buf;
     if (signatureBuf &&
         signatureBuf.length &&
         signatureBuf[0] === 0x30) {
@@ -397,7 +416,7 @@ Script.prototype.isPublicKeyIn = function() {
  * @returns {boolean} if this is a p2sh output script
  */
 Script.prototype.isScriptHashOut = function() {
-  var buf = this.toBuffer();
+  const buf = this.toBuffer();
   return (buf.length === 23 &&
     buf[0] === Opcode.OP_HASH160 &&
     buf[1] === 0x14 &&
@@ -408,16 +427,24 @@ Script.prototype.isScriptHashOut = function() {
  * @returns {boolean} if this is a p2wsh output script
  */
 Script.prototype.isWitnessScriptHashOut = function() {
-  var buf = this.toBuffer();
-  return (buf.length === 34 && buf[0] === 0 && buf[1] === 32);
+  const buf = this.toBuffer();
+  return (buf.length === 34 && buf[0] === Opcode.OP_0 && buf[1] === 32);
 };
 
 /**
  * @returns {boolean} if this is a p2wpkh output script
  */
 Script.prototype.isWitnessPublicKeyHashOut = function() {
-  var buf = this.toBuffer();
-  return (buf.length === 22 && buf[0] === 0 && buf[1] === 20);
+  const buf = this.toBuffer();
+  return (buf.length === 22 && buf[0] === Opcode.OP_0 && buf[1] === 20);
+};
+
+/**
+ * @returns {boolean} if this is a p2tr output script
+ */
+Script.prototype.isTaproot = function() {
+  const buf = this.toBuffer();
+  return (buf.length === 34 && buf[0] === Opcode.OP_1 && buf[1] === 32);
 };
 
 /**
@@ -430,7 +457,7 @@ Script.prototype.isWitnessProgram = function(values) {
   if (!values) {
     values = {};
   }
-  var buf = this.toBuffer();
+  const buf = this.toBuffer();
   if (buf.length < 4 || buf.length > 42) {
     return false;
   }
@@ -439,7 +466,7 @@ Script.prototype.isWitnessProgram = function(values) {
   }
 
   if (buf.length === buf[1] + 2) {
-    values.version = buf[0];
+    values.version = Opcode.decodeOpN(buf[0]);
     values.program = buf.slice(2, buf.length);
     return true;
   }
@@ -455,13 +482,13 @@ Script.prototype.isScriptHashIn = function() {
   if (this.chunks.length <= 1) {
     return false;
   }
-  var redeemChunk = this.chunks[this.chunks.length - 1];
-  var redeemBuf = redeemChunk.buf;
+  const redeemChunk = this.chunks[this.chunks.length - 1];
+  const redeemBuf = redeemChunk.buf;
   if (!redeemBuf) {
     return false;
   }
 
-  var redeemScript;
+  let redeemScript;
   try {
     redeemScript = Script.fromBuffer(redeemBuf);
   } catch (e) {
@@ -470,7 +497,7 @@ Script.prototype.isScriptHashIn = function() {
     }
     throw e;
   }
-  var type = redeemScript.classify();
+  const type = redeemScript.classify();
   return type !== Script.types.UNKNOWN;
 };
 
@@ -516,13 +543,13 @@ Script.prototype.isDataOut = function() {
 
 /**
  * Retrieve the associated data for this script.
- * In the case of a pay to public key hash or P2SH, return the hash.
+ * In the case of a pay to public key hash, P2SH, P2WSH, or P2WPKH, return the hash.
  * In the case of a standard OP_RETURN, return the data
  * @returns {Buffer}
  */
 Script.prototype.getData = function() {
-  if (this.isDataOut() || this.isScriptHashOut()) {
-    if (_.isUndefined(this.chunks[1])) {
+  if (this.isDataOut() || this.isScriptHashOut() || this.isWitnessScriptHashOut() || this.isWitnessPublicKeyHashOut() || this.isTaproot()) {
+    if (this.chunks[1] == null) {
       return Buffer.alloc(0);
     } else {
       return Buffer.from(this.chunks[1].buf);
@@ -539,7 +566,7 @@ Script.prototype.getData = function() {
  * opcodes or small int opcodes (OP_0, OP_1, ..., OP_16)
  */
 Script.prototype.isPushOnly = function() {
-  return _.every(this.chunks, function(chunk) {
+  return this.chunks.every(function(chunk) {
     return chunk.opcodenum <= Opcode.OP_16;
   });
 };
@@ -559,6 +586,18 @@ Script.types.DATA_OUT = 'Data push';
 
 Script.OP_RETURN_STANDARD_SIZE = 80;
 
+// Tag for input annex. If there are at least two witness elements for a transaction input,
+// and the first byte of the last element is 0x50, this last element is called annex, and
+// has meanings independent of the script
+Script.ANNEX_TAG = 0x50;
+
+// Validation weight per passing signature (Tapscript only, see BIP 342).
+Script.VALIDATION_WEIGHT_PER_SIGOP_PASSED = 50;
+
+// How much weight budget is added to the witness size (Tapscript only, see BIP 342).
+Script.VALIDATION_WEIGHT_OFFSET = 50;
+
+
 /**
  * @returns {object} The Script type if it is a known form,
  * or Script.UNKNOWN if it isn't
@@ -569,7 +608,7 @@ Script.prototype.classify = function() {
   } else if (this._isOutput) {
     return this.classifyOutput();
   } else {
-    var outputType = this.classifyOutput();
+    const outputType = this.classifyOutput();
     return outputType != Script.types.UNKNOWN ? outputType : this.classifyInput();
   }
 };
@@ -586,7 +625,7 @@ Script.outputIdentifiers.DATA_OUT = Script.prototype.isDataOut;
  * or Script.UNKNOWN if it isn't
  */
 Script.prototype.classifyOutput = function() {
-  for (var type in Script.outputIdentifiers) {
+  for (const type in Script.outputIdentifiers) {
     if (Script.outputIdentifiers[type].bind(this)()) {
       return Script.types[type];
     }
@@ -605,7 +644,7 @@ Script.inputIdentifiers.SCRIPTHASH_IN = Script.prototype.isScriptHashIn;
  * or Script.UNKNOWN if it isn't
  */
 Script.prototype.classifyInput = function() {
-  for (var type in Script.inputIdentifiers) {
+  for (const type in Script.inputIdentifiers) {
     if (Script.inputIdentifiers[type].bind(this)()) {
       return Script.types[type];
     }
@@ -643,7 +682,7 @@ Script.prototype.equals = function(script) {
   if (this.chunks.length !== script.chunks.length) {
     return false;
   }
-  var i;
+  let i;
   for (i = 0; i < this.chunks.length; i++) {
     if (BufferUtil.isBuffer(this.chunks[i].buf) && !BufferUtil.isBuffer(script.chunks[i].buf)) {
       return false;
@@ -696,7 +735,7 @@ Script.prototype._insertAtPosition = function(op, prepend) {
 };
 
 Script.prototype._addOpcode = function(opcode, prepend) {
-  var op;
+  let op;
   if (typeof opcode === 'number') {
     op = opcode;
   } else if (opcode instanceof Opcode) {
@@ -711,8 +750,8 @@ Script.prototype._addOpcode = function(opcode, prepend) {
 };
 
 Script.prototype._addBuffer = function(buf, prepend) {
-  var opcodenum;
-  var len = buf.length;
+  let opcodenum;
+  const len = buf.length;
   if (len >= 0 && len < Opcode.OP_PUSHDATA1) {
     opcodenum = len;
   } else if (len < Math.pow(2, 8)) {
@@ -733,7 +772,7 @@ Script.prototype._addBuffer = function(buf, prepend) {
 };
 
 Script.prototype.hasCodeseparators = function() {
-  for (var i = 0; i < this.chunks.length; i++) {
+  for (let i = 0; i < this.chunks.length; i++) {
     if (this.chunks[i].opcodenum === Opcode.OP_CODESEPARATOR) {
       return true;
     }
@@ -742,8 +781,8 @@ Script.prototype.hasCodeseparators = function() {
 };
 
 Script.prototype.removeCodeseparators = function() {
-  var chunks = [];
-  for (var i = 0; i < this.chunks.length; i++) {
+  const chunks = [];
+  for (let i = 0; i < this.chunks.length; i++) {
     if (this.chunks[i].opcodenum !== Opcode.OP_CODESEPARATOR) {
       chunks.push(this.chunks[i]);
     }
@@ -759,7 +798,7 @@ Script.prototype.removeCodeseparators = function() {
  * requiring m of those public keys to spend
  * @param {PublicKey[]} publicKeys - list of all public keys controlling the output
  * @param {number} threshold - amount of required signatures to spend the output
- * @param {Object=} opts - Several options:
+ * @param {Object=} opts Options:
  *        - noSorting: defaults to false, if true, don't sort the given
  *                      public keys before creating the script
  */
@@ -767,17 +806,16 @@ Script.buildMultisigOut = function(publicKeys, threshold, opts) {
   $.checkArgument(threshold <= publicKeys.length,
     'Number of required signatures must be less than or equal to the number of public keys');
   opts = opts || {};
-  var script = new Script();
+  const script = new Script();
   script.add(Opcode.smallInt(threshold));
-  publicKeys = _.map(publicKeys, PublicKey);
-  var sorted = publicKeys;
+  publicKeys = publicKeys.map(PublicKey);
+  let sorted = publicKeys;
   if (!opts.noSorting) {
-    sorted = _.sortBy(publicKeys, function(publicKey) {
-      return publicKey.toString('hex');
-    });
+    // base comparator uses string comparison - PublicKey.toString() converts to lowercase hex strings
+    sorted = publicKeys.slice().sort();
   }
-  for (var i = 0; i < sorted.length; i++) {
-    var publicKey = sorted[i];
+  for (let i = 0; i < sorted.length; i++) {
+    const publicKey = sorted[i];
     script.add(publicKey.toBuffer());
   }
   script.add(Opcode.smallInt(publicKeys.length));
@@ -787,7 +825,7 @@ Script.buildMultisigOut = function(publicKeys, threshold, opts) {
 
 Script.buildWitnessMultisigOutFromScript = function(script) {
   if (script instanceof Script) {
-    var s = new Script();
+    const s = new Script();
     s.add(Opcode.OP_0);
     s.add(Hash.sha256(script.toBuffer()));
     return s;
@@ -809,17 +847,17 @@ Script.buildWitnessMultisigOutFromScript = function(script) {
  * @returns {Script}
  */
 Script.buildMultisigIn = function(pubkeys, threshold, signatures, opts) {
-  $.checkArgument(_.isArray(pubkeys));
-  $.checkArgument(_.isNumber(threshold));
-  $.checkArgument(_.isArray(signatures));
+  $.checkArgument(Array.isArray(pubkeys));
+  $.checkArgument(!isNaN(threshold));
+  $.checkArgument(Array.isArray(signatures));
   opts = opts || {};
-  var s = new Script();
+  const s = new Script();
   s.add(Opcode.OP_0);
-  _.each(signatures, function(signature) {
+  for (const signature of signatures) {
     $.checkArgument(BufferUtil.isBuffer(signature), 'Signatures must be an array of Buffers');
     // TODO: allow signatures to be an array of Signature objects
     s.add(signature);
-  });
+  }
   return s;
 };
 
@@ -836,17 +874,17 @@ Script.buildMultisigIn = function(pubkeys, threshold, signatures, opts) {
  * @returns {Script}
  */
 Script.buildP2SHMultisigIn = function(pubkeys, threshold, signatures, opts) {
-  $.checkArgument(_.isArray(pubkeys));
-  $.checkArgument(_.isNumber(threshold));
-  $.checkArgument(_.isArray(signatures));
+  $.checkArgument(Array.isArray(pubkeys));
+  $.checkArgument(!isNaN(threshold));
+  $.checkArgument(Array.isArray(signatures));
   opts = opts || {};
-  var s = new Script();
+  const s = new Script();
   s.add(Opcode.OP_0);
-  _.each(signatures, function(signature) {
+  for (const signature of signatures) {
     $.checkArgument(BufferUtil.isBuffer(signature), 'Signatures must be an array of Buffers');
     // TODO: allow signatures to be an array of Signature objects
     s.add(signature);
-  });
+  }
   s.add((opts.cachedMultisig || Script.buildMultisigOut(pubkeys, threshold, opts)).toBuffer());
   return s;
 };
@@ -857,14 +895,14 @@ Script.buildP2SHMultisigIn = function(pubkeys, threshold, signatures, opts) {
  * @param {(Address|PublicKey)} to - destination address or public key
  */
 Script.buildPublicKeyHashOut = function(to) {
-  $.checkArgument(!_.isUndefined(to));
-  $.checkArgument(to instanceof PublicKey || to instanceof Address || _.isString(to));
+  $.checkArgument(to != null);
+  $.checkArgument(to instanceof PublicKey || to instanceof Address || typeof to === 'string');
   if (to instanceof PublicKey) {
     to = to.toAddress();
-  } else if (_.isString(to)) {
+  } else if (typeof to === 'string') {
     to = new Address(to);
   }
-  var s = new Script();
+  const s = new Script();
   s.add(Opcode.OP_DUP)
     .add(Opcode.OP_HASH160)
     .add(to.hashBuffer)
@@ -875,12 +913,95 @@ Script.buildPublicKeyHashOut = function(to) {
 };
 
 /**
+ * @returns {Script} a new pay to witness v0 output for the given
+ * address
+ * @param {(Address|PublicKey)} to - destination address
+ */
+Script.buildWitnessV0Out = function(to) {
+  $.checkArgument(to instanceof PublicKey || to instanceof Address || typeof to === 'string', '`to` must be a PublicKey, Address, or string');
+  if (to instanceof PublicKey) {
+    to = to.toAddress(null, Address.PayToWitnessPublicKeyHash);
+  } else if (typeof to === 'string') {
+    to = new Address(to);
+  }
+  const s = new Script();
+  s.add(Opcode.OP_0)
+    .add(to.hashBuffer);
+  s._network = to.network;
+  return s;
+};
+
+
+/**
+ * Build Taproot script output
+ * @param {PublicKey|Address} to recipient's pubKey or address
+ * @param {Array|Object} scriptTree single leaf object OR array of leaves. leaf: { script: String, leafVersion: Integer }
+ * @returns {Script}
+ */
+Script.buildWitnessV1Out = function(to, scriptTree) {
+  $.checkArgument(to instanceof PublicKey || to instanceof Address || typeof to === 'string');
+  $.checkArgument(!scriptTree || Array.isArray(scriptTree) || !!scriptTree.script);
+
+  if (typeof to === 'string') {
+    try {
+      to = PublicKey.fromTaproot(to);
+    } catch {
+      to = Address.fromString(to);
+    }
+  }
+  
+  function buildTree(tree) {
+    if (Array.isArray(tree)) {
+      const [left, leftH] = buildTree(tree[0]);
+      const [right, rightH] = buildTree(tree[1]);
+      const ret = [[[left[0], left[1]], rightH], [[right[0], right[1]], leftH]];
+      const hWriter = TaggedHash.TAPBRANCH;
+      if (leftH.compare(rightH) === 1) {
+        hWriter.write(rightH);
+        hWriter.write(leftH);
+      } else {
+        hWriter.write(leftH);
+        hWriter.write(rightH);
+      }
+      return [ret, hWriter.finalize()];
+    } else {
+      const { leafVersion, script } = tree;
+      const scriptBuf = new Script(script).toBuffer();
+      const leafWriter = TaggedHash.TAPLEAF;
+      leafWriter.writeUInt8(leafVersion);
+      leafWriter.writeUInt8(scriptBuf.length);
+      leafWriter.write(scriptBuf);
+      const h = leafWriter.finalize();
+      return [[Buffer.from([leafVersion]), scriptBuf], h];
+    }
+  }
+
+  let taggedHash = null;
+  if (scriptTree) { 
+    const [_, h] = buildTree(scriptTree);
+    taggedHash = h;
+  }
+  
+  let tweakedPubKey;
+  if (to instanceof PublicKey) {
+    tweakedPubKey = to.createTapTweak(taggedHash).tweakedPubKey;
+  } else { // Address
+    tweakedPubKey = to.hashBuffer;
+  }
+  const s = new Script();
+  s.add(Opcode.OP_1);
+  s.add(tweakedPubKey);
+  return s;
+};
+
+
+/**
  * @returns {Script} a new pay to public key output for the given
  *  public key
  */
 Script.buildPublicKeyOut = function(pubkey) {
   $.checkArgument(pubkey instanceof PublicKey);
-  var s = new Script();
+  const s = new Script();
   s.add(pubkey.toBuffer())
     .add(Opcode.OP_CHECKSIG);
   return s;
@@ -892,13 +1013,13 @@ Script.buildPublicKeyOut = function(pubkey) {
  * @param {(string)} encoding - the type of encoding of the string
  */
 Script.buildDataOut = function(data, encoding) {
-  $.checkArgument(_.isUndefined(data) || _.isString(data) || BufferUtil.isBuffer(data));
-  if (_.isString(data)) {
+  $.checkArgument(data == null || typeof data === 'string' || BufferUtil.isBuffer(data));
+  if (typeof data === 'string') {
     data = Buffer.from(data, encoding);
   }
-  var s = new Script();
+  const s = new Script();
   s.add(Opcode.OP_RETURN);
-  if (!_.isUndefined(data)) {
+  if (data != null) {
     s.add(data);
   }
   return s;
@@ -912,7 +1033,7 @@ Script.buildDataOut = function(data, encoding) {
 Script.buildScriptHashOut = function(script) {
   $.checkArgument(script instanceof Script ||
     (script instanceof Address && script.isPayToScriptHash()));
-  var s = new Script();
+  const s = new Script();
   s.add(Opcode.OP_HASH160)
     .add(script instanceof Address ? script.hashBuffer : Hash.sha256ripemd160(script.toBuffer()))
     .add(Opcode.OP_EQUAL);
@@ -929,11 +1050,11 @@ Script.buildScriptHashOut = function(script) {
  */
 Script.buildPublicKeyIn = function(signature, sigtype) {
   $.checkArgument(signature instanceof Signature || BufferUtil.isBuffer(signature));
-  $.checkArgument(_.isUndefined(sigtype) || _.isNumber(sigtype));
+  $.checkArgument(sigtype == null || !isNaN(sigtype));
   if (signature instanceof Signature) {
     signature = signature.toBuffer();
   }
-  var script = new Script();
+  const script = new Script();
   script.add(BufferUtil.concat([
     signature,
     BufferUtil.integerAsSingleByteBuffer(sigtype || Signature.SIGHASH_ALL)
@@ -951,11 +1072,11 @@ Script.buildPublicKeyIn = function(signature, sigtype) {
  */
 Script.buildPublicKeyHashIn = function(publicKey, signature, sigtype) {
   $.checkArgument(signature instanceof Signature || BufferUtil.isBuffer(signature));
-  $.checkArgument(_.isUndefined(sigtype) || _.isNumber(sigtype));
+  $.checkArgument(sigtype == null || !isNaN(sigtype));
   if (signature instanceof Signature) {
     signature = signature.toBuffer();
   }
-  var script = new Script()
+  const script = new Script()
     .add(BufferUtil.concat([
       signature,
       BufferUtil.integerAsSingleByteBuffer(sigtype || Signature.SIGHASH_ALL)
@@ -987,6 +1108,12 @@ Script.fromAddress = function(address) {
     return Script.buildScriptHashOut(address);
   } else if (address.isPayToPublicKeyHash()) {
     return Script.buildPublicKeyHashOut(address);
+  } else if (address.isPayToWitnessPublicKeyHash()) {
+    return Script.buildWitnessV0Out(address);
+  } else if (address.isPayToWitnessScriptHash()) {
+    return Script.buildWitnessV0Out(address);
+  } else if (address.isPayToTaproot()) {
+    return Script.buildWitnessV1Out(address);
   }
   throw new errors.Script.UnrecognizedAddress(address);
 };
@@ -1001,7 +1128,7 @@ Script.prototype.getAddressInfo = function(opts) {
   } else if (this._isOutput) {
     return this._getOutputAddressInfo();
   } else {
-    var info = this._getOutputAddressInfo();
+    const info = this._getOutputAddressInfo();
     if (!info) {
       return this._getInputAddressInfo();
     }
@@ -1015,13 +1142,22 @@ Script.prototype.getAddressInfo = function(opts) {
  * @private
  */
 Script.prototype._getOutputAddressInfo = function() {
-  var info = {};
+  const info = {};
   if (this.isScriptHashOut()) {
     info.hashBuffer = this.getData();
     info.type = Address.PayToScriptHash;
   } else if (this.isPublicKeyHashOut()) {
     info.hashBuffer = this.getData();
     info.type = Address.PayToPublicKeyHash;
+  } else if (this.isWitnessScriptHashOut()) {
+    info.hashBuffer = this.getData();
+    info.type = Address.PayToWitnessScriptHash;
+  } else if (this.isWitnessPublicKeyHashOut()) {
+    info.hashBuffer = this.getData();
+    info.type = Address.PayToWitnessPublicKeyHash;
+  } else if (this.isTaproot()) {
+    info.hashBuffer = this.getData();
+    info.type = Address.PayToTaproot;
   } else {
     return false;
   }
@@ -1034,7 +1170,7 @@ Script.prototype._getOutputAddressInfo = function() {
  * @private
  */
 Script.prototype._getInputAddressInfo = function() {
-  var info = {};
+  const info = {};
   if (this.isPublicKeyHashIn()) {
     // hash the publickey found in the scriptSig
     info.hashBuffer = Hash.sha256ripemd160(this.chunks[1].buf);
@@ -1054,7 +1190,7 @@ Script.prototype._getInputAddressInfo = function() {
  * @return {Address|boolean} the associated address for this script if possible, or false
  */
 Script.prototype.toAddress = function(network) {
-  var info = this.getAddressInfo();
+  const info = this.getAddressInfo();
   if (!info) {
     return false;
   }
@@ -1071,14 +1207,14 @@ Script.prototype.toAddress = function(network) {
  * be removed, because they do not use the same pushdata op.
  */
 Script.prototype.findAndDelete = function(script) {
-  var buf = script.toBuffer();
-  var hex = buf.toString('hex');
-  for (var i = 0; i < this.chunks.length; i++) {
-    var script2 = Script({
+  const buf = script.toBuffer();
+  const hex = buf.toString('hex');
+  for (let i = 0; i < this.chunks.length; i++) {
+    const script2 = Script({
       chunks: [this.chunks[i]]
     });
-    var buf2 = script2.toBuffer();
-    var hex2 = buf2.toString('hex');
+    const buf2 = script2.toBuffer();
+    const hex2 = buf2.toString('hex');
     if (hex === hex2) {
       this.chunks.splice(i, 1);
     }
@@ -1091,9 +1227,9 @@ Script.prototype.findAndDelete = function(script) {
  * @returns {boolean} if the chunk {i} is the smallest way to push that particular data.
  */
 Script.prototype.checkMinimalPush = function(i) {
-  var chunk = this.chunks[i];
-  var buf = chunk.buf;
-  var opcodenum = chunk.opcodenum;
+  const chunk = this.chunks[i];
+  const buf = chunk.buf;
+  const opcodenum = chunk.opcodenum;
   if (!buf) {
     return true;
   }
@@ -1119,20 +1255,6 @@ Script.prototype.checkMinimalPush = function(i) {
   return true;
 };
 
-/**
- * Comes from bitcoind's script DecodeOP_N function
- * @param {number} opcode
- * @returns {number} numeric value in range of 0 to 16
- */
-Script.prototype._decodeOP_N = function(opcode) {
-  if (opcode === Opcode.OP_0) {
-    return 0;
-  } else if (opcode >= Opcode.OP_1 && opcode <= Opcode.OP_16) {
-    return opcode - (Opcode.OP_1 - 1);
-  } else {
-    throw new Error('Invalid opcode: ' + JSON.stringify(opcode));
-  }
-};
 
 /**
  * Comes from bitcoind's script GetSigOpCount(boolean) function
@@ -1140,23 +1262,22 @@ Script.prototype._decodeOP_N = function(opcode) {
  * @returns {number} number of signature operations required by this script
  */
 Script.prototype.getSignatureOperationsCount = function(accurate) {
-  accurate = (_.isUndefined(accurate) ? true : accurate);
-  var self = this;
-  var n = 0;
-  var lastOpcode = Opcode.OP_INVALIDOPCODE;
-  _.each(self.chunks, function getChunk(chunk) {
-    var opcode = chunk.opcodenum;
+  accurate = (accurate == null ? true : accurate);
+  let n = 0;
+  let lastOpcode = Opcode.OP_INVALIDOPCODE;
+  for (const chunk of this.chunks) {
+    const opcode = chunk.opcodenum;
     if (opcode == Opcode.OP_CHECKSIG || opcode == Opcode.OP_CHECKSIGVERIFY) {
       n++;
     } else if (opcode == Opcode.OP_CHECKMULTISIG || opcode == Opcode.OP_CHECKMULTISIGVERIFY) {
       if (accurate && lastOpcode >= Opcode.OP_1 && lastOpcode <= Opcode.OP_16) {
-        n += self._decodeOP_N(lastOpcode);
+        n += Opcode.decodeOpN(lastOpcode);
       } else {
         n += 20;
       }
     }
     lastOpcode = opcode;
-  });
+  }
   return n;
 };
 

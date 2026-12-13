@@ -1,15 +1,15 @@
 'use strict';
 
-var Buffers = require('./buffers');
-var EventEmitter = require('events').EventEmitter;
-var Net = require('net');
-var Socks5Client = require('socks5-client');
-var bitcore = require('bitcore-lib');
-var bcoin = require('bcoin');
-var Networks = bitcore.Networks;
-var Messages = require('./messages');
-var $ = bitcore.util.preconditions;
-var util = require('util');
+const Buffers = require('./buffers');
+const EventEmitter = require('events').EventEmitter;
+const Net = require('net');
+const Socks5Client = require('socks5-client');
+const bitcore = require('@bitpay-labs/bitcore-lib');
+const Messages = require('./messages');
+const util = require('util');
+
+const Networks = bitcore.Networks;
+const $ = bitcore.util.preconditions;
 
 /**
  * The Peer constructor will create an instance of Peer to send and receive messages
@@ -58,7 +58,10 @@ function Peer(options) {
     this.port = options.port;
   }
 
-  this.network = Networks.get(options.network) || Networks.defaultNetwork;
+  if (options.network && options.network.constructor.name !== 'Network') {
+    options.network = Networks.get(options.network);
+  }
+  this.network = options.network || Networks.defaultNetwork;
 
   if (!this.port) {
     this.port = this.network.port;
@@ -66,8 +69,8 @@ function Peer(options) {
 
   this.messages = options.messages || new Messages({
     network: this.network,
-    Block: bcoin.block,
-    Transaction: bcoin.tx
+    Block: bitcore.Block,
+    Transaction: bitcore.Transaction
   });
 
   this.dataBuffer = new Buffers();
@@ -165,7 +168,11 @@ Peer.prototype._addSocketEventHandlers = function() {
       // TODO: handle this case better
       return self.disconnect();
     }
-    self._readMessage();
+    try {
+      self._readMessage();
+    } catch (e) {
+      return self.disconnect();
+    }
   });
 };
 

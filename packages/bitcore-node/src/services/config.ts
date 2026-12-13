@@ -1,9 +1,8 @@
-import { ConfigType } from '../types/Config';
 import config from '../config';
 import { ChainNetwork } from '../types/ChainNetwork';
-import { valueOrDefault } from '../utils/check';
+import { ConfigType } from '../types/Config';
+import { valueOrDefault } from '../utils';
 
-type RecursivePartial<T> = { [P in keyof T]?: RecursivePartial<T[P]> };
 type ServiceName = keyof ConfigType['services'];
 
 export class ConfigService {
@@ -17,7 +16,7 @@ export class ConfigService {
     return this._config;
   }
 
-  public updateConfig(partialConfig: RecursivePartial<ConfigType>) {
+  public updateConfig(partialConfig: Partial<ConfigType>) {
     const newConfig = Object.assign({}, this.get(), partialConfig);
     this._config = newConfig;
   }
@@ -32,8 +31,8 @@ export class ConfigService {
 
   public chainNetworks(): Array<ChainNetwork> {
     const chainNetworks = new Array<ChainNetwork>();
-    for (let chain of this.chains()) {
-      for (let network of this.networksFor(chain)) {
+    for (const chain of this.chains()) {
+      for (const network of this.networksFor(chain)) {
         chainNetworks.push({ chain, network });
       }
     }
@@ -53,6 +52,19 @@ export class ConfigService {
     const isDefined = x => x !== undefined;
     const disabled = isDefined(serviceConfig) ? valueOrDefault(serviceConfig.disabled, false) : false;
     return disabled;
+  }
+
+  public aliasFor({ chain, network }: { chain: string; network: string }) {
+    let aliasChain = chain;
+    let aliasNetwork = network;
+    const aliasMapping = this.get().aliasMapping;
+    if (aliasMapping.chains[chain]) {
+      aliasChain = aliasMapping.chains[chain];
+    }
+    if (aliasMapping.networks[aliasChain]?.[network]) {
+      aliasNetwork = aliasMapping.networks[aliasChain][network];
+    }
+    return { chain: aliasChain, network: aliasNetwork };
   }
 }
 

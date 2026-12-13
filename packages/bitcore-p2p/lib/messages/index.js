@@ -1,9 +1,10 @@
  'use strict';
 
-var bitcore = require('bitcore-lib');
-var BufferUtil = bitcore.util.buffer;
-var Hash = bitcore.crypto.Hash;
-var $ = bitcore.util.preconditions;
+const bitcore = require('@bitpay-labs/bitcore-lib');
+
+const BufferUtil = bitcore.util.buffer;
+const Hash = bitcore.crypto.Hash;
+const $ = bitcore.util.preconditions;
 
 /**
  * A factory to build Bitcoin protocol messages.
@@ -28,6 +29,7 @@ function Messages(options) {
     options = {};
   }
   this.network = options.network || bitcore.Networks.defaultNetwork;
+  this.verge = options.verge === true;
 }
 
 Messages.MINIMUM_LENGTH = 20;
@@ -39,6 +41,17 @@ Messages.builder = require('./builder');
  * @param {Buffers} dataBuffer
  */
 Messages.prototype.parseBuffer = function(dataBuffer) {
+  let message;
+  do {
+    const previousLength = dataBuffer.length;
+    message = this._parseMessage(dataBuffer);
+    if (message || !this.verge || previousLength === dataBuffer.length) {
+      return message;
+    }
+  } while (dataBuffer.length >= Messages.MINIMUM_LENGTH);
+};
+
+Messages.prototype._parseMessage = function(dataBuffer) {
   /* jshint maxstatements: 18 */
   if (dataBuffer.length < Messages.MINIMUM_LENGTH) {
     return;
@@ -71,6 +84,9 @@ Messages.prototype.parseBuffer = function(dataBuffer) {
 
   dataBuffer.skip(messageLength);
 
+  if (this.verge && !this.builder.commands[command]) {
+    return;
+  }
   return this._buildFromBuffer(command, payload);
 };
 

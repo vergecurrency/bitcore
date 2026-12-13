@@ -1,14 +1,13 @@
 {
   "name": "bitcore-stealth",
   "version": "0.0.2",
-  "description": "Stealth Addresses implemented for Bitcore.",
+  "description": "Stealth addresses and transactions for Verge.",
   "main": "index.js",
   "directories": {
     "test": "test"
   },
   "scripts": {
-    "test": "mocha",
-    "coverage": "istanbul cover _mocha"
+    "test": "mocha"
   },
   "repository": {
     "type": "git",
@@ -26,13 +25,10 @@
   },
   "homepage": "https://github.com/bitpay/bitcore-stealth",
   "devDependencies": {
-    "assert": "^1.1.2",
-    "coveralls": "^2.11.2",
-    "istanbul": "^0.3.5",
-    "mocha": "^2.0.1"
+    "mocha": "11.7.5"
   },
   "dependencies": {
-    "bitcore-lib": "^8.1.0",
-    "lodash": "^4.17.11"
+    "bitcore-lib-xvg": "^8.1.1",
+    "lodash": "^4.18.1"
   }
 }

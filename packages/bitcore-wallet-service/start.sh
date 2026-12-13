@@ -13,7 +13,6 @@ run_program ()
   if [ -e "$pidfile" ]
   then
     echo "$nodefile is already running. Run 'npm stop' if you wish to restart."
-    /bin/bash ./stop.sh
     return 0
   fi
 
@@ -30,10 +29,10 @@ run_program ()
   fi
 }
 
-run_program messagebroker/messagebroker.js pids/messagebroker.pid logs/messagebroker.log
-run_program bcmonitor/bcmonitor.js pids/bcmonitor.pid logs/bcmonitor.log
-run_program emailservice/emailservice.js pids/emailservice.pid logs/emailservice.log
-run_program pushnotificationsservice/pushnotificationsservice.js pids/pushnotificationsservice.pid logs/pushnotificationsservice.log
-run_program fiatrateservice/fiatrateservice.js pids/fiatrateservice.pid logs/fiatrateservice.log
-run_program bws.js pids/bws.pid logs/bws.log
+run_program ./ts_build/src/messagebroker/messagebroker.js pids/messagebroker.pid logs/messagebroker.log
+run_program ./ts_build/src/bcmonitor/bcmonitor.js pids/bcmonitor.pid logs/bcmonitor.log
+run_program ./ts_build/src/emailservice/emailservice.js pids/emailservice.pid logs/emailservice.log
+run_program ./ts_build/src/pushnotificationsservice/pushnotificationsservice.js pids/pushnotificationsservice.pid logs/pushnotificationsservice.log
+run_program ./ts_build/src/fiatrateservice/fiatrateservice.js pids/fiatrateservice.pid logs/fiatrateservice.log
+run_program ./ts_build/src/bws.js pids/bws.pid logs/bws.log
 

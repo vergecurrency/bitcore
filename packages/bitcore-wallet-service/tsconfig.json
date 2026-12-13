@@ -1,0 +1,41 @@
+{
+  "compilerOptions": {
+    "lib": [
+      "es5",
+      "es6",
+      "es2017",
+      "es2020",
+      "es2022",
+      "dom"
+    ],
+    "noImplicitAny": false,
+    "removeComments": true,
+    "declaration": true,
+    "declarationMap": true,
+    "module": "NodeNext",
+    "emitDecoratorMetadata": true,
+    "experimentalDecorators": true,
+    "moduleResolution": "NodeNext",
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "target": "ES2023",
+    "types": ["node", "mocha"],
+    "baseUrl": ".",
+    "paths": {
+      "*": [
+        "*",
+        "./src/*"
+      ]
+    },
+    "outDir": "ts_build",
+    "sourceMap": true
+  },
+  "include": [
+    "./scripts/**/*.ts",
+    "./src/**/*.ts",
+    "./test/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
+}

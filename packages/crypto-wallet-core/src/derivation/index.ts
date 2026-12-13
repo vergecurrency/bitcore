@@ -1,67 +1,142 @@
-import { BtcDeriver } from './btc';
+import { ArbDeriver } from './arb';
+import { BaseDeriver } from './base';
 import { BchDeriver } from './bch';
+import { BtcDeriver } from './btc';
+import { DogeDeriver } from './doge';
 import { EthDeriver } from './eth';
-import { Paths } from "./paths";
-
-export type Key = {
-  address: string;
-  privKey?: string;
-  pubKey?: string;
-};
-
-export interface IDeriver {
-  deriveAddress(
-    network: string,
-    xPub: string,
-    addressIndex: number,
-    isChange: boolean
-  ): string;
-
-  derivePrivateKey(
-    network: string,
-    xPriv: string,
-    addressIndex: number,
-    isChange: boolean
-  ): Key;
-}
+import { LtcDeriver } from './ltc';
+import { XvgDeriver } from './xvg';
+import { MaticDeriver } from './matic';
+import { OpDeriver } from './op';
+import { Paths } from './paths';
+import { SolDeriver } from './sol';
+import { XrpDeriver } from './xrp';
+import type { IDeriver } from '../types/derivation';
 
 const derivers: { [chain: string]: IDeriver } = {
   BTC: new BtcDeriver(),
   BCH: new BchDeriver(),
-  ETH: new EthDeriver()
+  ETH: new EthDeriver(),
+  XRP: new XrpDeriver(),
+  DOGE: new DogeDeriver(),
+  LTC: new LtcDeriver(),
+  XVG: new XvgDeriver(),
+  MATIC: new MaticDeriver(),
+  ARB: new ArbDeriver(),
+  BASE: new BaseDeriver(),
+  OP: new OpDeriver(),
+  ARC: new EthDeriver(),
+  SOL: new SolDeriver()
 };
 
-
-export class DerivationProxy {
-  get(chain) {
-    return derivers[chain];
+export class DeriverProxy {
+  private get(chain) {
+    const normalizedChain = chain.toUpperCase();
+    return derivers[normalizedChain];
   }
 
-  deriveAddress(chain, network, pubKey, addressIndex, isChange) {
-    return this.get(chain).deriveAddress(
-      network,
-      pubKey,
-      addressIndex,
-      isChange
-    );
+  /**
+   * This is derives addresses using the conventional paths.
+   * @param chain
+   * @param network
+   * @param xpubKey
+   * @param addressIndex
+   * @param isChange
+   * @param addressType
+   * @returns
+   */
+  deriveAddress(chain, network, xpubKey, addressIndex, isChange, addressType?) {
+    return this.get(chain).deriveAddress(network, xpubKey, addressIndex, isChange, addressType);
   }
 
-  derivePrivateKey(chain, network, privKey, addressIndex, isChange) {
-    return this.get(chain).derivePrivateKey(
-      network,
-      privKey,
-      addressIndex,
-      isChange
-    );
+  /**
+   * This derives keys/addresses using the conventional paths.
+   * @param chain
+   * @param network
+   * @param privKey
+   * @param addressIndex
+   * @param isChange
+   * @param addressType
+   * @returns
+   */
+  derivePrivateKey(chain, network, privKey, addressIndex, isChange, addressType?) {
+    return this.get(chain).derivePrivateKey(network, privKey, addressIndex, isChange, addressType);
   }
 
-  pathFor(chain, network) {
-    if (network != 'mainnet') {
-      return Paths.default.testnet;
+  /**
+   * This derives addresses on a specific path.
+   * This should probably only be used when importing from another wallet
+   *   where known paths are provided with their keys. Most of the BitPay
+   *   codebase uses `deriveAddress()`
+   * @param chain
+   * @param network
+   * @param xpubKey
+   * @param path
+   * @param addressType
+   * @returns
+   */
+  deriveAddressWithPath(chain, network, xpubKey, path, addressType) {
+    return this.get(chain).deriveAddressWithPath(network, xpubKey, path, addressType);
+  }
+
+  /**
+   * This derives keys/addresses on a specific path.
+   * This should probably only be used when importing from another wallet
+   *   where known paths are provided with their keys. Most of the BitPay
+   *   codebase uses `derivePrivateKey()`
+   * @param chain
+   * @param network
+   * @param xprivKey
+   * @param path
+   * @param addressType
+   * @returns
+   */
+  derivePrivateKeyWithPath(chain, network, xprivKey, path, addressType) {
+    return this.get(chain).derivePrivateKeyWithPath(network, xprivKey, path, addressType);
+  }
+
+  /**
+   * This is a simple function for getting an address from a
+   * given pub key and chain. There is no derivation happening.
+   * @param chain
+   * @param network
+   * @param pubKey
+   * @param addressType
+   * @returns
+   */
+  getAddress(chain, network, pubKey, addressType?) {
+    return this.get(chain).getAddress(network, pubKey, addressType);
+  }
+
+  /**
+   * Caller responsible for cleaning up privKey buffer
+   */
+  getPublicKey(chain, network, privKey: Buffer) {
+    return this.get(chain).getPublicKey(network, privKey);
+  }
+
+  pathFor(chain, network, account = 0) {
+    const normalizedChain = chain.toUpperCase();
+    const accountStr = `${account}'`;
+    const chainConfig = Paths[normalizedChain];
+    if (chainConfig) {
+      if (chainConfig[network]) {
+        return chainConfig[network] + accountStr;
+      } else {
+        return chainConfig.default + accountStr;
+      }
     } else {
-      return Paths[chain][network];
+      return Paths.BTC.default + accountStr;
     }
+  }
+
+  privateKeyToBuffer(chain, privateKey: Buffer | string): Buffer {
+    return this.get(chain).privateKeyToBuffer(privateKey);
+  }
+
+  bufferToPrivateKey_TEMP(chain: string, network: string, buf: Buffer): string {
+    return this.get(chain).bufferToPrivateKey_TEMP(buf, network);
   }
 }
 
-export const Deriver = new DerivationProxy();
+export default new DeriverProxy();

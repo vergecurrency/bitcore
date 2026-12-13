@@ -1,15 +1,16 @@
 #!/usr/bin/env node
-import { BlockStorage, IBlock } from '../../src/models/block';
-import { AsyncRPC } from '../../src/rpc';
 import { expect } from 'chai';
-import { TransactionStorage, ITransaction } from '../../src/models/transaction';
-import { CoinStorage } from '../../src/models/coin';
-import { ChainNetwork } from '../../src/types/ChainNetwork';
-import { WalletAddressStorage } from '../../src/models/walletAddress';
-import { Storage } from '../../src/services/storage';
 import config from '../../src/config';
 import logger from '../../src/logger';
+import { BitcoinBlockStorage, IBtcBlock } from '../../src/models/block';
+import { CoinStorage } from '../../src/models/coin';
+import { IBtcTransaction, TransactionStorage } from '../../src/models/transaction';
+import { WalletAddressStorage } from '../../src/models/walletAddress';
 import { ChainStateProvider } from '../../src/providers/chain-state';
+import { AsyncRPC } from '../../src/rpc';
+import { Storage } from '../../src/services/storage';
+import { ChainNetwork } from '../../src/types/ChainNetwork';
+import { IUtxoNetworkConfig } from '../../src/types/Config';
 
 const SATOSHI = 100000000.0;
 
@@ -19,30 +20,30 @@ export async function blocks(
     username: string;
     password: string;
     host: string;
-    port: number;
+    port: number | string;
   }
 ) {
   const rpc = new AsyncRPC(creds.username, creds.password, creds.host, creds.port);
   const tip = await ChainStateProvider.getLocalTip({ chain: info.chain, network: info.network });
-  const heights = new Array(tip.height).fill(false);
-  const times = new Array(tip.height).fill(0);
-  const normalizedTimes = new Array(tip.height).fill(0);
+  const heights = new Array(tip!.height).fill(false);
+  const times = new Array(tip!.height).fill(0);
+  const normalizedTimes = new Array(tip!.height).fill(0);
 
   // check each block
-  const cursor = BlockStorage.collection.find({
+  const cursor = BitcoinBlockStorage.collection.find({
     chain: info.chain,
     network: info.network
   });
 
   while (await cursor.hasNext()) {
-    const block: IBlock | null = await cursor.next();
+    const block: IBtcBlock | null = await cursor.next();
     if (!block) break;
     if (!block.processed) continue;
     logger.info(`verifying block ${block.hash}: ${block.height}`);
 
     // Check there's all unique heights
     expect(block.height, 'block height').to.be.gte(1);
-    expect(block.height, 'block height').to.be.lte(tip.height);
+    expect(block.height, 'block height').to.be.lte(tip!.height);
     expect(heights[block.height - 1], 'height already used').to.be.false;
     heights[block.height - 1] = true;
 
@@ -65,7 +66,7 @@ export async function blocks(
     expect(block.processed, 'block processed').to.equal(true);
     expect(block.time.getTime(), 'block time').to.equal(truth.time * 1000);
 
-    if (block.height < tip.height) {
+    if (block.height < tip!.height) {
       expect(block.nextBlockHash, 'block next hash').to.equal(truth.nextblockhash);
     }
 
@@ -122,15 +123,14 @@ export async function blocks(
       }
 
       // Check no other tx points to our block hash
-      const extra = await TransactionStorage.collection
-        .countDocuments({
-          chain: info.chain,
-          network: info.network,
-          blockHash: block.hash,
-          txid: {
-            $nin: truth.tx.map(tx => tx.txid)
-          }
-        });
+      const extra = await TransactionStorage.collection.countDocuments({
+        chain: info.chain,
+        network: info.network,
+        blockHash: block.hash,
+        txid: {
+          $nin: truth.tx.map(tx => tx.txid)
+        }
+      });
       expect(extra, 'number of extra transactions').to.equal(0);
     }
   }
@@ -149,7 +149,7 @@ export async function transactions(
     username: string;
     password: string;
     host: string;
-    port: number;
+    port: number | string;
   }
 ) {
   const rpc = new AsyncRPC(creds.username, creds.password, creds.host, creds.port);
@@ -160,7 +160,7 @@ export async function transactions(
   });
 
   while (await txcursor.hasNext()) {
-    const tx: ITransaction | null = await txcursor.next();
+    const tx: IBtcTransaction | null = await txcursor.next();
     if (!tx) {
       break;
     }
@@ -235,7 +235,7 @@ if (require.main === module)
       chain: process.env.CHAIN || 'BTC',
       network: process.env.NETWORK || 'testnet'
     };
-    const creds = config.chains[info.chain][info.network].rpc;
+    const creds = (config.chains[info.chain][info.network] as IUtxoNetworkConfig).rpc;
 
     await Storage.start({});
     logger.info('verifying blocks');
@@ -244,6 +244,6 @@ if (require.main === module)
     await transactions(info, creds);
     process.exit();
   })().catch(err => {
-    logger.error(err);
+    logger.error('%o', err);
     process.exit(1);
   });

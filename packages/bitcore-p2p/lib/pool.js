@@ -1,13 +1,14 @@
 'use strict';
 
-var dns = require('dns');
-var EventEmitter = require('events').EventEmitter;
-var bitcore = require('bitcore-lib');
-var sha256 = bitcore.crypto.Hash.sha256;
-var Peer = require('./peer');
-var Networks = bitcore.Networks;
-var util = require('util');
-var net = require('net');
+const dns = require('dns');
+const EventEmitter = require('events').EventEmitter;
+const bitcore = require('@bitpay-labs/bitcore-lib');
+const Peer = require('./peer');
+const util = require('util');
+const net = require('net');
+
+const sha256 = bitcore.crypto.Hash.sha256;
+const Networks = bitcore.Networks;
 
 function now() {
   return Math.floor(new Date().getTime() / 1000);
@@ -50,11 +51,15 @@ function Pool(options) {
   this._connectedPeers = {};
   this._addrs = [];
 
+  if (options.network && options.network.constructor.name !== 'Network') {
+    options.network = Networks.get(options.network);
+  }
+
   this.listenAddr = options.listenAddr !== false;
   this.dnsSeed = options.dnsSeed !== false;
   this.maxSize = options.maxSize || Pool.MaxConnectedPeers;
   this.messages = options.messages;
-  this.network = Networks.get(options.network) || Networks.defaultNetwork;
+  this.network = options.network || Networks.defaultNetwork;
   this.relay = options.relay === false ? false : true;
 
   if (options.addrs) {
@@ -281,7 +286,7 @@ Pool.prototype._addAddr = function _addAddr(addr) {
   addr.port = addr.port || this.network.port;
 
   // make a unique key
-  addr.hash = sha256(new Buffer(addr.ip.v6 + addr.ip.v4 + addr.port)).toString('hex');
+  addr.hash = sha256(Buffer.from(addr.ip.v6 + addr.ip.v4 + addr.port)).toString('hex');
 
   var length = this._addrs.length;
   var exists = false;

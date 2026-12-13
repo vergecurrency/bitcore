@@ -1,17 +1,17 @@
 {
   "compilerOptions": {
-    "lib": ["es5", "es6", "es2017"],
+    "lib": ["ES2022", "DOM"],
     "noImplicitAny": false,
     "removeComments": true,
     "declaration": true,
     "declarationMap": true,
-    "module": "commonjs",
+    "module": "NodeNext",
     "emitDecoratorMetadata": true,
     "experimentalDecorators": true,
-    "moduleResolution": "node",
+    "moduleResolution": "NodeNext",
     "esModuleInterop": true,
-    "target": "es5",
-    "typeRoots": ["./node_modules/@types"],
+    "target": "ES2022",
+    "types": ["node", "mocha"],
     "baseUrl": ".",
     "paths": {
       "*": ["*", "./src/*"]
@@ -21,7 +21,7 @@
   },
   "include": [
     "./src/**/*.ts",
-    "./tests/**/*.ts"
+    "./test/**/*.ts"
   ],
   "exclude": [
     "node_modules"

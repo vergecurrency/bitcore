@@ -2,7 +2,7 @@
 
 var _ = require('lodash');
 
-var bitcore = require('bitcore-lib');
+var bitcore = require('bitcore-lib-xvg');
 
 var Base58 = bitcore.encoding.Base58;
 var Base58Check = bitcore.encoding.Base58Check;
@@ -17,7 +17,6 @@ var Point = bitcore.crypto.Point;
 var PublicKey = bitcore.PublicKey;
 var PrivateKey = bitcore.PrivateKey;
 var Networks = bitcore.Networks;
-var Transcation = bitcore.Transcation;
 
 
 function Address(scanKey, spendKeys, signatures) {
@@ -31,7 +30,9 @@ function Address(scanKey, spendKeys, signatures) {
 
   var info = this._classifyArguments(scanKey, spendKeys, signatures);
 
-  if (info.signatures != 1 && info.signatures > info.spendKeys.length) {
+  var coreEncoding = info.signatures === 0 && info.options === 0 && info.spendKeys.length === 1;
+  var spendCount = info.options === 1 ? 1 : info.spendKeys.length;
+  if (!coreEncoding && (info.signatures < 1 || info.signatures > spendCount)) {
     throw new Error('Invalid number of required signatures');
   }
 
@@ -57,7 +58,12 @@ function Address(scanKey, spendKeys, signatures) {
 
   Object.defineProperty(this, 'signatures', {
     configurable: false,
-    value: info.signatures
+    value: coreEncoding ? 1 : info.signatures
+  });
+
+  Object.defineProperty(this, 'coreEncoding', {
+    configurable: false,
+    value: coreEncoding
   });
 
   Object.defineProperty(this, 'prefix', {
@@ -74,12 +80,10 @@ Address.prototype._classifyArguments = function(scanKey, spendKeys, signatures) 
   preconditions.checkArgument(scanKey);
 
   // Parse address string
-  var isBase58 = _.isString(scanKey) && Base58.validCharacters(scanKey);
+  var isBase58 = _.isString(scanKey) && Base58.validCharacters(scanKey) && Base58Check.validChecksum(scanKey);
   if (isBase58 && !(spendKeys || signatures)) {
     return this._fromString(scanKey);
   }
-
-  var scanKey;
 
   try {
     scanKey = new PrivateKey(scanKey).toPublicKey();
@@ -96,7 +100,7 @@ Address.prototype._classifyArguments = function(scanKey, spendKeys, signatures) 
   info.scanKey = scanKey;
   info.network = info.scanKey.network || Networks.livenet;
   info.options = spendKeys ? 0 : 1; // reuseScan
- 
+
   spendKeys = spendKeys ? [].concat(spendKeys) : [];
   info.spendKeys = spendKeys.map((x) => {
     var ret;
@@ -112,17 +116,18 @@ Address.prototype._classifyArguments = function(scanKey, spendKeys, signatures) 
     return ret;
   });
 
-  info.signatures = signatures || info.spendKeys.length || 1;
+  info.signatures = signatures ?? (info.network === Networks.livenet && info.spendKeys.length === 1
+    ? 0 : info.spendKeys.length || 1);
   info.prefix = '';
 
   return info;
 };
 
-// TODO: Improve this (yemel)
 Address.isValid = function(address) {
+  if (address instanceof Address) return true;
+  if (typeof address !== 'string') return false;
   try {
-    var address = new Address(address);
-    return true;
+    return new Address(address).toString() === address;
   } catch (err) {
     return false;
   }
@@ -144,9 +149,13 @@ Address.prototype._fromBuffer = function(buffer) {
 
   info.network = version == 40 ? Networks.livenet : Networks.testnet;
   info.options = reader.readUInt8();
+  if (info.options > 1) throw new Error('Unsupported stealth address options');
 
   info.scanKey = PublicKey.fromBuffer(reader.read(33));
   var spendKeys = reader.readUInt8();
+  if ((spendKeys === 0) !== (info.options === 1)) {
+    throw new Error('Invalid stealth address spend keys');
+  }
   info.spendKeys = [];
   for (var i = 0; i < spendKeys; i++) {
     info.spendKeys.push(PublicKey.fromBuffer(reader.read(33)));
@@ -155,7 +164,11 @@ Address.prototype._fromBuffer = function(buffer) {
   info.signatures = reader.readUInt8();
 
   var prefix = reader.readUInt8();
-  info.prefix = reader.read(prefix / 8).toString('hex');
+  var prefixBytes = Math.ceil(prefix / 8);
+  info.prefix = reader.read(prefixBytes).toString('hex');
+  if (prefix || !reader.finished()) {
+    throw new Error('Unsupported stealth address prefix or trailing data');
+  }
   return info;
 };
 
@@ -229,8 +242,8 @@ Address.prototype.toPaymentAddress = function(ephemeral) {
  */
 Address.prototype._toPubkeyHashPaymentAddress = function(ephemeral) {
   var c = Address._stealthDH(ephemeral.bn, this.scanKey);
-  var pubkey = Address._derivePublicKey(this.spendKeys[0], c); // TODO: honor reuseScan
-  return pubkey.toAddress(this.network);
+  var pubkey = Address._derivePublicKey(this.reuseScan ? this.scanKey : this.spendKeys[0], c);
+  return pubkey.toAddress(this.coreEncoding && this.network === Networks.livenet ? ephemeral.network : this.network);
 };
 
 /**
@@ -245,7 +258,7 @@ Address.prototype._toMultisigPaymentAddress = function(ephemeral) {
     return Address._derivePublicKey(pubkey, c);
   });
 
-  return bitcore.Address.createMultisig(derivedPubkeys, this.signatures);;
+  return bitcore.Address.createMultisig(derivedPubkeys, this.signatures, this.network);
 };
 
 /**
@@ -344,9 +357,9 @@ Address.prototype.toBuffer = function() {
     var spendKey = this.spendKeys[i];
     writer.write(spendKey.toBuffer());
   }
-  writer.writeUInt8(this.signatures);
+  writer.writeUInt8(this.coreEncoding ? 0 : this.signatures);
   writer.writeUInt8(this.prefix.length);
-  writer.write(new Buffer(this.prefix, 'hex'));
+  writer.write(Buffer.from(this.prefix, 'hex'));
   return writer.concat();
 };
 
@@ -356,11 +369,11 @@ Address.prototype.toBuffer = function() {
 Address.prototype.toObject = function toObject() {
   return {
     network: this.network.toString(),
-    options: this.options,
+    options: this.reuseScan ? 1 : 0,
     scanKey: this.scanKey,
     spendKeys: this.spendKeys,
     signatures: this.signatures,
-    prefix: prefix
+    prefix: this.prefix
   };
 };
 

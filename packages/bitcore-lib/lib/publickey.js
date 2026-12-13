@@ -1,12 +1,12 @@
 'use strict';
 
-var BN = require('./crypto/bn');
-var Point = require('./crypto/point');
-var Hash = require('./crypto/hash');
-var JSUtil = require('./util/js');
-var Network = require('./networks');
-var _ = require('lodash');
-var $ = require('./util/preconditions');
+const BN = require('./crypto/bn');
+const Hash = require('./crypto/hash');
+const Point = require('./crypto/point');
+const TaggedHash = require('./crypto/taggedhash');
+const Network = require('./networks');
+const JSUtil = require('./util/js');
+const $ = require('./util/preconditions');
 
 /**
  * Instantiate a PublicKey from a {@link PrivateKey}, {@link Point}, `string`, or `Buffer`.
@@ -17,17 +17,17 @@ var $ = require('./util/preconditions');
  * @example
  * ```javascript
  * // instantiate from a private key
- * var key = PublicKey(privateKey, true);
+ * let key = PublicKey(privateKey, true);
  *
  * // export to as a DER hex encoded string
- * var exported = key.toString();
+ * let exported = key.toString();
  *
  * // import the public key
- * var imported = PublicKey.fromString(exported);
+ * let imported = PublicKey.fromString(exported);
  * ```
  *
- * @param {string} data - The encoded data in various formats
- * @param {Object} extra - additional options
+ * @param {string|PrivateKey} [data] - The encoded data in various formats
+ * @param {Object} [extra] - additional options
  * @param {Network=} extra.network - Which network should the address for this public key be for
  * @param {String=} extra.compressed - If the public key is compressed
  * @returns {PublicKey} A new valid instance of an PublicKey
@@ -47,7 +47,7 @@ function PublicKey(data, extra) {
   }
   extra = extra || {};
 
-  var info = this._classifyArgs(data, extra);
+  const info = this._classifyArgs(data, extra);
 
   // validation
   info.point.validate();
@@ -68,8 +68,9 @@ function PublicKey(data, extra) {
  */
 PublicKey.prototype._classifyArgs = function(data, extra) {
   /* jshint maxcomplexity: 10 */
-  var info = {
-    compressed: _.isUndefined(extra.compressed) || extra.compressed
+  let info = {
+    // Default true only if extra.compressed is left off
+    compressed: extra.compressed === undefined || extra.compressed
   };
 
   // detect type of data
@@ -87,7 +88,8 @@ PublicKey.prototype._classifyArgs = function(data, extra) {
     throw new TypeError('First argument is an unrecognized data format.');
   }
   if (!info.network) {
-    info.network = _.isUndefined(extra.network) ? undefined : Network.get(extra.network);
+    // Maintain undefined specifically
+    info.network = extra.network === undefined ? undefined : Network.get(extra.network);
   }
   return info;
 };
@@ -100,7 +102,7 @@ PublicKey.prototype._classifyArgs = function(data, extra) {
  * @private
  */
 PublicKey._isPrivateKey = function(param) {
-  var PrivateKey = require('./privatekey');
+  const PrivateKey = require('./privatekey');
   return param instanceof PrivateKey;
 };
 
@@ -124,7 +126,7 @@ PublicKey._isBuffer = function(param) {
  */
 PublicKey._transformPrivateKey = function(privkey) {
   $.checkArgument(PublicKey._isPrivateKey(privkey), 'Must be an instance of PrivateKey');
-  var info = {};
+  const info = {};
   info.point = Point.getG().mul(privkey.bn);
   info.compressed = privkey.compressed;
   info.network = privkey.network;
@@ -143,14 +145,14 @@ PublicKey._transformDER = function(buf, strict) {
   /* jshint maxstatements: 30 */
   /* jshint maxcomplexity: 12 */
   $.checkArgument(PublicKey._isBuffer(buf), 'Must be a hex buffer of DER encoded public key');
-  var info = {};
+  let info = {};
 
-  strict = _.isUndefined(strict) ? true : strict;
+  strict = strict === undefined ? true : strict;
 
-  var x;
-  var y;
-  var xbuf;
-  var ybuf;
+  let x;
+  let y;
+  let xbuf;
+  let ybuf;
 
   if (buf[0] === 0x04 || (!strict && (buf[0] === 0x06 || buf[0] === 0x07))) {
     xbuf = buf.slice(1, 33);
@@ -179,16 +181,17 @@ PublicKey._transformDER = function(buf, strict) {
 };
 
 /**
- * Internal function to transform X into a public key point
+ * Internal function to transform an X coordinate into a public key point
  *
  * @param {Boolean} odd - If the point is above or below the x axis
- * @param {Point} x - The x point
+ * @param {BN} x - The x coordinate as a BN
  * @returns {Object} An object with keys: point and compressed
  * @private
  */
 PublicKey._transformX = function(odd, x) {
   $.checkArgument(typeof odd === 'boolean', 'Must specify whether y is odd or not (true or false)');
-  var info = {};
+  $.checkArgument(x instanceof BN, 'x must be an instance of BN');
+  const info = {};
   info.point = Point.fromX(odd, x);
   return info;
 };
@@ -201,9 +204,9 @@ PublicKey._transformX = function(odd, x) {
  * @private
  */
 PublicKey._transformObject = function(json) {
-  var x = new BN(json.x, 'hex');
-  var y = new BN(json.y, 'hex');
-  var point = new Point(x, y);
+  const x = new BN(json.x, 'hex');
+  const y = new BN(json.y, 'hex');
+  const point = new Point(x, y);
   return new PublicKey(point, {
     compressed: json.compressed
   });
@@ -217,7 +220,7 @@ PublicKey._transformObject = function(json) {
  */
 PublicKey.fromPrivateKey = function(privkey) {
   $.checkArgument(PublicKey._isPrivateKey(privkey), 'Must be an instance of PrivateKey');
-  var info = PublicKey._transformPrivateKey(privkey);
+  const info = PublicKey._transformPrivateKey(privkey);
   return new PublicKey(info.point, {
     compressed: info.compressed,
     network: info.network
@@ -226,13 +229,27 @@ PublicKey.fromPrivateKey = function(privkey) {
 
 /**
  * Instantiate a PublicKey from a Buffer
+ * @param {Buffer} buf A DER buffer (33+ bytes) or a 32 byte X-only coordinate (taproot only)
+ * @param {Boolean} strict (optional; Only applies to DER format) If set to false, will loosen some conditions
+ * @returns {PublicKey}
+ */
+PublicKey.fromBuffer = function(buf, strict) {
+  $.checkArgument(PublicKey._isBuffer(buf), 'Must be a hex buffer of DER encoded public key or 32 byte X coordinate (taproot)');
+  if (buf.length === 32) {
+    return PublicKey.fromX(false, BN.fromBuffer(buf));
+  }
+  return PublicKey.fromDER(buf, strict);
+};
+
+/**
+ * Instantiate a PublicKey from a DER buffer
  * @param {Buffer} buf - A DER hex buffer
  * @param {bool=} strict - if set to false, will loosen some conditions
  * @returns {PublicKey} A new valid instance of PublicKey
  */
-PublicKey.fromDER = PublicKey.fromBuffer = function(buf, strict) {
+PublicKey.fromDER = function(buf, strict) {
   $.checkArgument(PublicKey._isBuffer(buf), 'Must be a hex buffer of DER encoded public key');
-  var info = PublicKey._transformDER(buf, strict);
+  const info = PublicKey._transformDER(buf, strict);
   return new PublicKey(info.point, {
     compressed: info.compressed
   });
@@ -260,25 +277,117 @@ PublicKey.fromPoint = function(point, compressed) {
  * @returns {PublicKey} A new valid instance of PublicKey
  */
 PublicKey.fromString = function(str, encoding) {
-  var buf = Buffer.from(str, encoding || 'hex');
-  var info = PublicKey._transformDER(buf);
+  const buf = Buffer.from(str, encoding || 'hex');
+  const info = PublicKey._transformDER(buf);
   return new PublicKey(info.point, {
     compressed: info.compressed
   });
 };
 
 /**
- * Instantiate a PublicKey from an X Point
+ * Instantiate a PublicKey from an X coordinate
  *
  * @param {Boolean} odd - If the point is above or below the x axis
- * @param {Point} x - The x point
+ * @param {BN} x - The x coordinate as a BN
  * @returns {PublicKey} A new valid instance of PublicKey
  */
 PublicKey.fromX = function(odd, x) {
-  var info = PublicKey._transformX(odd, x);
+  $.checkArgument(x instanceof BN, 'x must be an instance of BN');
+  const info = PublicKey._transformX(odd, x);
   return new PublicKey(info.point, {
     compressed: info.compressed
   });
+};
+
+/**
+ * PublicKey instance from a Taproot (32-byte) public key
+ * @param {String|Buffer} hexBuf 
+ * @returns {PublicKey}
+ */
+PublicKey.fromTaproot = function(hexBuf) {
+  if (typeof hexBuf === 'string' && JSUtil.isHexaString(hexBuf)) {
+    hexBuf = Buffer.from(hexBuf, 'hex');
+  }
+  $.checkArgument(Buffer.isBuffer(hexBuf), 'hexBuf must be a hex string or buffer');
+  $.checkArgument(hexBuf.length === 32, 'Taproot public keys must be 32 bytes');
+  return PublicKey.fromX(false, BN.fromBuffer(hexBuf));
+};
+
+/**
+ * Verifies if the input is a valid Taproot public key
+ * @param {String|Buffer} hexBuf 
+ * @returns {Boolean}
+ */
+PublicKey.isValidTaproot = function(hexBuf) {
+  try {
+    return !!PublicKey.fromTaproot(hexBuf);
+  } catch {
+    return false;
+  }
+};
+
+
+/**
+ * Get the TapTweak tagged hash of this pub key and the merkleRoot
+ * @param {Buffer} merkleRoot (optional)
+ * @returns {Buffer}
+ */
+PublicKey.prototype.computeTapTweakHash = function(merkleRoot) {
+  const taggedWriter = new TaggedHash('TapTweak');
+  taggedWriter.write(this.point.getX().toBuffer({ size: 32 }));
+
+  //  If !merkleRoot, then we have no scripts. The actual tweak does not matter, but 
+  //  follow BIP341 here to allow for reproducible tweaking.
+
+  if (merkleRoot) {
+    $.checkArgument(Buffer.isBuffer(merkleRoot) && merkleRoot.length === 32, 'merkleRoot must be 32 byte buffer');
+    taggedWriter.write(merkleRoot);
+  }
+  const tweakHash = taggedWriter.finalize();
+  
+  const order = Point.getN();
+  $.checkState(BN.fromBuffer(tweakHash).lt(order), 'TapTweak hash failed secp256k1 order check');
+  return tweakHash;
+};
+
+
+/**
+ * Verify a tweaked public key against this key
+ * @param {PublicKey|Buffer} p Tweaked pub key
+ * @param {Buffer} merkleRoot (optional)
+ * @param {Buffer} control 
+ * @returns {Boolean}
+ */
+PublicKey.prototype.checkTapTweak = function(p, merkleRoot, control) {
+  if (Buffer.isBuffer(p)) {
+    p = PublicKey.fromTaproot(p);
+  }
+  const tweak = p.computeTapTweakHash(merkleRoot);
+
+  const P = p.point.liftX();
+  const Q = P.add(this.point.curve.g.mul(BN.fromBuffer(tweak)));
+  
+  // eslint-disable-next-line no-bitwise
+  return this.point.x.eq(Q.x) && Q.y.mod(new BN(2)).eq(new BN(control[0] & 1));
+};
+
+
+/**
+ * Create a tweaked version of this pub key
+ * @param {Buffer} merkleRoot (optional)
+ * @returns {{ parity: Number, tweakedPubKey: Buffer }}
+ */
+PublicKey.prototype.createTapTweak = function(merkleRoot) {
+  $.checkArgument(merkleRoot == null || (Buffer.isBuffer(merkleRoot) && merkleRoot.length === 32), 'merkleRoot must be a 32 byte buffer');
+
+  let t = this.computeTapTweakHash(merkleRoot);
+  t = new BN(t);
+  const Q = this.point.liftX().add(Point.getG().mul(t));
+  const parity = Q.y.isEven() ? 0 : 1;
+  return {
+    parity,
+    tweakedPubKey: Q.getX().toBuffer({ size: 32 })
+  };
 };
 
 /**
@@ -288,7 +397,7 @@ PublicKey.fromX = function(odd, x) {
  * @returns {null|Error} An error if exists
  */
 PublicKey.getValidationError = function(data) {
-  var error;
+  let error;
   try {
     /* jshint nonew: false */
     new PublicKey(data);
@@ -325,22 +434,22 @@ PublicKey.prototype.toObject = PublicKey.prototype.toJSON = function toObject() 
  * @returns {Buffer} A DER hex encoded buffer
  */
 PublicKey.prototype.toBuffer = PublicKey.prototype.toDER = function() {
-  var x = this.point.getX();
-  var y = this.point.getY();
+  const x = this.point.getX();
+  const y = this.point.getY();
 
-  var xbuf = x.toBuffer({
+  const xbuf = x.toBuffer({
     size: 32
   });
-  var ybuf = y.toBuffer({
+  const ybuf = y.toBuffer({
     size: 32
   });
 
-  var prefix;
+  let prefix;
   if (!this.compressed) {
     prefix = Buffer.from([0x04]);
     return Buffer.concat([prefix, xbuf, ybuf]);
   } else {
-    var odd = ybuf[ybuf.length - 1] % 2;
+    const odd = ybuf[ybuf.length - 1] % 2;
     if (odd) {
       prefix = Buffer.from([0x03]);
     } else {
@@ -362,12 +471,13 @@ PublicKey.prototype._getID = function _getID() {
 /**
  * Will return an address for the public key
  *
- * @param {String|Network=} network - Which network should the address be for
+ * @param {String|Network=} [network] - Which network should the address be for
+ * @param {string} [type] - Either 'pubkeyhash', 'witnesspubkeyhash', or 'scripthash'
  * @returns {Address} An address generated from the public key
  */
-PublicKey.prototype.toAddress = function(network) {
-  var Address = require('./address');
-  return Address.fromPublicKey(this, network || this.network);
+PublicKey.prototype.toAddress = function(network, type) {
+  const Address = require('./address');
+  return Address.fromPublicKey(this, network || this.network, type);
 };
 
 /**

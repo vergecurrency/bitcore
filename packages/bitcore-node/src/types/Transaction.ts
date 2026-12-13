@@ -1,5 +1,4 @@
-export type TransactionJSON = {
-  _id: string;
+export interface TransactionJSON {
   txid: string;
   chain: string;
   network: string;
@@ -13,5 +12,6 @@ export type TransactionJSON = {
   locktime: number;
   inputCount: number;
   outputCount: number;
-  value: number;
-};
+  value: number | string;
+  replacedByTxid?: string;
+}

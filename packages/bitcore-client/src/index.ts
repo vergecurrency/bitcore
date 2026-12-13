@@ -1,6 +1,21 @@
-import { Wallet } from './wallet';
-import { Storage } from './storage';
-import TxProvider from './providers/tx-provider';
+import 'source-map-support/register';
+import * as CryptoWalletCore from '@bitpay-labs/crypto-wallet-core';
 import { Client } from './client';
-import { ParseApiStream } from './stream-util';
-export { Wallet, TxProvider, Client, Storage, ParseApiStream };
+import { Encryption } from './encryption';
+import { Storage } from './storage';
+import { ParseApiStream, StreamUtil } from './stream-util';
+import { Wallet } from './wallet';
+
+export * from './wallet';
+export {
+  Wallet,
+  Client,
+  Storage,
+  ParseApiStream,
+  Encryption,
+  StreamUtil,
+  CryptoWalletCore
+};
+
+// Types
+export type * as Types from './types';

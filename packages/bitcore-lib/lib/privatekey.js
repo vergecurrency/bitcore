@@ -1,15 +1,15 @@
 'use strict';
 
-var _ = require('lodash');
-var Address = require('./address');
-var Base58Check = require('./encoding/base58check');
-var BN = require('./crypto/bn');
-var JSUtil = require('./util/js');
-var Networks = require('./networks');
-var Point = require('./crypto/point');
-var PublicKey = require('./publickey');
-var Random = require('./crypto/random');
-var $ = require('./util/preconditions');
+const Address = require('./address');
+const BN = require('./crypto/bn');
+const Point = require('./crypto/point');
+const Random = require('./crypto/random');
+const TaggedHash = require('./crypto/taggedhash');
+const Base58Check = require('./encoding/base58check');
+const Networks = require('./networks');
+const PublicKey = require('./publickey');
+const JSUtil = require('./util/js');
+const $ = require('./util/preconditions');
 
 /**
  * Instantiate a PrivateKey from a BN, Buffer and WIF.
@@ -17,20 +17,20 @@ var $ = require('./util/preconditions');
  * @example
  * ```javascript
  * // generate a new random key
- * var key = PrivateKey();
+ * let key = PrivateKey();
  *
  * // get the associated address
- * var address = key.toAddress();
+ * let address = key.toAddress();
  *
  * // encode into wallet export format
- * var exported = key.toWIF();
+ * let exported = key.toWIF();
  *
  * // instantiate from the exported (and saved) private key
- * var imported = PrivateKey.fromWIF(exported);
+ * let imported = PrivateKey.fromWIF(exported);
  * ```
  *
- * @param {string} data - The encoded data in various formats
- * @param {Network|string=} network - a {@link Network} object, or a string with the network name
+ * @param {string} [data] - The encoded data in various formats
+ * @param {Network|string=} [network] - a {@link Network} object, or a string with the network name
  * @returns {PrivateKey} A new valid instance of an PrivateKey
  * @constructor
  */
@@ -45,10 +45,10 @@ function PrivateKey(data, network) {
     return data;
   }
 
-  var info = this._classifyArguments(data, network);
+  const info = this._classifyArguments(data, network);
 
   // validation
-  if (!info.bn || info.bn.cmp(new BN(0)) === 0){
+  if (!info.bn || info.bn.cmp(new BN(0)) === 0) {
     throw new TypeError('Number can not be equal to zero, undefined, null or false');
   }
   if (!info.bn.lt(Point.getN())) {
@@ -84,26 +84,26 @@ function PrivateKey(data, network) {
  */
 PrivateKey.prototype._classifyArguments = function(data, network) {
   /* jshint maxcomplexity: 10 */
-  var info = {
+  let info = {
     compressed: true,
     network: network ? Networks.get(network) : Networks.defaultNetwork
   };
 
   // detect type of data
-  if (_.isUndefined(data) || _.isNull(data)){
+  if (data == null) {
     info.bn = PrivateKey._getRandomBN();
   } else if (data instanceof BN) {
     info.bn = data;
   } else if (data instanceof Buffer || data instanceof Uint8Array) {
     info = PrivateKey._transformBuffer(data, network);
-  } else if (data.bn && data.network){
+  } else if (data.bn && data.network) {
     info = PrivateKey._transformObject(data);
   } else if (!network && Networks.get(data)) {
     info.bn = PrivateKey._getRandomBN();
     info.network = Networks.get(data);
-  } else if (typeof(data) === 'string'){
+  } else if (typeof(data) === 'string') {
     if (JSUtil.isHexa(data)) {
-      info.bn = new BN(Buffer.from(data, 'hex'));
+      info.bn = new BN(data, 'hex');
     } else {
       info = PrivateKey._transformWIF(data, network);
     }
@@ -119,11 +119,11 @@ PrivateKey.prototype._classifyArguments = function(data, network) {
  * @returns {BN} A new randomly generated BN
  * @private
  */
-PrivateKey._getRandomBN = function(){
-  var condition;
-  var bn;
+PrivateKey._getRandomBN = function() {
+  let condition;
+  let bn;
   do {
-    var privbuf = Random.getRandomBuffer(32);
+    const privbuf = Random.getRandomBuffer(32);
     bn = BN.fromBuffer(privbuf);
     condition = bn.lt(Point.getN());
   } while (!condition);
@@ -140,7 +140,7 @@ PrivateKey._getRandomBN = function(){
  */
 PrivateKey._transformBuffer = function(buf, network) {
 
-  var info = {};
+  const info = {};
 
   if (buf.length === 32) {
     return PrivateKey._transformBNBuffer(buf, network);
@@ -178,7 +178,7 @@ PrivateKey._transformBuffer = function(buf, network) {
  * @private
  */
 PrivateKey._transformBNBuffer = function(buf, network) {
-  var info = {};
+  const info = {};
   info.network = Networks.get(network) || Networks.defaultNetwork;
   info.bn = BN.fromBuffer(buf);
   info.compressed = false;
@@ -216,8 +216,8 @@ PrivateKey.fromBuffer = function(arg, network) {
  * @private
  */
 PrivateKey._transformObject = function(json) {
-  var bn = new BN(json.bn, 'hex');
-  var network = Networks.get(json.network);
+  const bn = new BN(json.bn, 'hex');
+  const network = Networks.get(json.network);
   return {
     bn: bn,
     network: network,
@@ -232,7 +232,7 @@ PrivateKey._transformObject = function(json) {
  * @returns {PrivateKey} A new valid instance of PrivateKey
  */
 PrivateKey.fromString = PrivateKey.fromWIF = function(str) {
-  $.checkArgument(_.isString(str), 'First argument is expected to be a string.');
+  $.checkArgument(typeof str === 'string', 'First argument is expected to be a string.');
   return new PrivateKey(str);
 };
 
@@ -242,7 +242,7 @@ PrivateKey.fromString = PrivateKey.fromWIF = function(str) {
  * @param {Object} obj - The output from privateKey.toObject()
  */
 PrivateKey.fromObject = function(obj) {
-  $.checkArgument(_.isObject(obj), 'First argument is expected to be an object.');
+  $.checkArgument(typeof obj === 'object' && obj !== null, 'First argument is expected to be an object.');
   return new PrivateKey(obj);
 };
 
@@ -253,7 +253,7 @@ PrivateKey.fromObject = function(obj) {
  * @returns {PrivateKey} A new valid instance of PrivateKey
  */
 PrivateKey.fromRandom = function(network) {
-  var bn = PrivateKey._getRandomBN();
+  const bn = PrivateKey._getRandomBN();
   return new PrivateKey(bn, network);
 };
 
@@ -264,9 +264,8 @@ PrivateKey.fromRandom = function(network) {
  * @param {string=} network - Either "livenet" or "testnet"
  * @returns {null|Error} An error if exists
  */
-
 PrivateKey.getValidationError = function(data, network) {
-  var error;
+  let error;
   try {
     /* jshint nonew: false */
     new PrivateKey(data, network);
@@ -283,7 +282,7 @@ PrivateKey.getValidationError = function(data, network) {
  * @param {string=} network - Either "livenet" or "testnet"
  * @returns {Boolean} If the private key is would be valid
  */
-PrivateKey.isValid = function(data, network){
+PrivateKey.isValid = function(data, network) {
   if (!data) {
     return false;
   }
@@ -305,17 +304,17 @@ PrivateKey.prototype.toString = function() {
  * @returns {string} A WIP representation of the private key
  */
 PrivateKey.prototype.toWIF = function() {
-  var network = this.network;
-  var compressed = this.compressed;
+  const network = this.network;
+  const compressed = this.compressed;
 
-  var buf;
+  let buf;
   if (compressed) {
     buf = Buffer.concat([Buffer.from([network.privatekey]),
-                         this.bn.toBuffer({size: 32}),
-                         Buffer.from([0x01])]);
+      this.bn.toBuffer({ size: 32 }),
+      Buffer.from([0x01])]);
   } else {
     buf = Buffer.concat([Buffer.from([network.privatekey]),
-                         this.bn.toBuffer({size: 32})]);
+      this.bn.toBuffer({ size: 32 })]);
   }
 
   return Base58Check.encode(buf);
@@ -326,7 +325,7 @@ PrivateKey.prototype.toWIF = function() {
  *
  * @returns {BN} A BN instance of the private key
  */
-PrivateKey.prototype.toBigNumber = function(){
+PrivateKey.prototype.toBigNumber = function() {
   return this.bn;
 };
 
@@ -335,9 +334,8 @@ PrivateKey.prototype.toBigNumber = function(){
  *
  * @returns {Buffer} A buffer of the private key
  */
-PrivateKey.prototype.toBuffer = function(){
-  // TODO: use `return this.bn.toBuffer({ size: 32 })` in v1.0.0
-  return this.bn.toBuffer();
+PrivateKey.prototype.toBuffer = function() {
+  return this.bn.toBuffer({ size: 32 });
 };
 
 /**
@@ -357,7 +355,7 @@ PrivateKey.prototype.toBufferNoPadding = function() {
  *
  * @returns {PublicKey} A public key generated from the private key
  */
-PrivateKey.prototype.toPublicKey = function(){
+PrivateKey.prototype.toPublicKey = function() {
   if (!this._pubkey) {
     this._pubkey = PublicKey.fromPrivateKey(this);
   }
@@ -367,13 +365,14 @@ PrivateKey.prototype.toPublicKey = function(){
 /**
  * Will return an address for the private key
  * @param {Network=} network - optional parameter specifying
+ * @param {string} type - Either 'pubkeyhash', 'witnesspubkeyhash', or 'scripthash'
  * the desired network for the address
  *
  * @returns {Address} An address generated from the private key
  */
-PrivateKey.prototype.toAddress = function(network) {
-  var pubkey = this.toPublicKey();
-  return Address.fromPublicKey(pubkey, network || this.network);
+PrivateKey.prototype.toAddress = function(network, type) {
+  const pubkey = this.toPublicKey();
+  return Address.fromPublicKey(pubkey, network || this.network, type);
 };
 
 /**
@@ -388,12 +387,36 @@ PrivateKey.prototype.toObject = PrivateKey.prototype.toJSON = function toObject(
 };
 
 /**
+ * Create a tweaked version of this private key
+ * @param {Buffer} merkleRoot (optional)
+ * @returns {{ tweakedPrivKey: Buffer }}
+ */
+PrivateKey.prototype.createTapTweak = function(merkleRoot) {
+  const order = Point.getN();
+  const P = Point.getG().mul(this.bn);
+  const secKey = P.y.isEven() ? this.bn : order.sub(this.bn);
+  const taggedWriter = new TaggedHash('TapTweak');
+  taggedWriter.write(P.getX().toBuffer({ size: 32 }));
+
+  if (merkleRoot) {
+    $.checkArgument(Buffer.isBuffer(merkleRoot) && merkleRoot.length === 32, 'merkleRoot must be 32 byte buffer');
+    taggedWriter.write(merkleRoot);
+  }
+  const tweakHash = taggedWriter.finalize();
+
+  $.checkState(BN.fromBuffer(tweakHash).lt(order), 'TapTweak hash failed secp256k1 order check');
+  return {
+    tweakedPrivKey: secKey.add(new BN(tweakHash)).mod(order).toBuffer({ size: 32 })
+  };
+};
+
+/**
  * Will return a string formatted for the console
  *
  * @returns {string} Private key
  */
 PrivateKey.prototype.inspect = function() {
-  var uncompressed = !this.compressed ? ', uncompressed' : '';
+  const uncompressed = !this.compressed ? ', uncompressed' : '';
   return '<PrivateKey: ' + this.toString() + ', network: ' + this.network + uncompressed + '>';
 };
 

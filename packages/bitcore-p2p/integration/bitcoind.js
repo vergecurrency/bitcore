@@ -1,56 +1,44 @@
 'use strict';
 
-var chai = require('chai');
+const bitcore = require('@bitpay-labs/bitcore-lib');
+const chai = require('chai');
+const p2p = require('../');
 
-/* jshint unused: false */
-var should = chai.should();
-var sinon = require('sinon');
-
-var bitcore = require('bitcore-lib');
-var _ = bitcore.deps._;
-var Random = bitcore.crypto.Random;
-var BN = bitcore.crypto.BN;
-var BufferUtil = bitcore.util.buffer;
-var p2p = require('../');
-var Peer = p2p.Peer;
-var Pool = p2p.Pool;
-var Networks = bitcore.Networks;
-var Messages = p2p.Messages;
-var Inventory = p2p.Inventory;
-var Block = bitcore.Block;
-var Transaction = bitcore.Transaction;
+const should = chai.should();
+const Random = bitcore.crypto.Random;
+const BN = bitcore.crypto.BN;
+const Peer = p2p.Peer;
+const Networks = bitcore.Networks;
+const Messages = p2p.Messages;
+const Inventory = p2p.Inventory;
+const Block = bitcore.Block;
 
 // config 
-var network = process.env.NETWORK === 'testnet' ? Networks.testnet : Networks.livenet;
-var messages = new Messages({
+const network = process.env.NETWORK === 'testnet' ? Networks.testnet : Networks.livenet;
+const messages = new Messages({
   network: network
 });
-var blockHash = {
+const blockHash = {
   'livenet': '000000000000000013413cf2536b491bf0988f52e90c476ffeb701c8bfdb1db9',
   'testnet': '0000000058cc069d964711cd25083c0a709f4df2b34c8ff9302ce71fe5b45786'
 };
-var stopBlock = {
+const stopBlock = {
   'livenet': '00000000000000000b539ef570128acb953af3dbcfc19dd8e6066949672311a1',
   'testnet': '00000000d0bc4271bcefaa7eb25000e345910ba16b91eb375cd944b68624de9f'
-};
-var txHash = {
-  'livenet': '22231e8219a0617a0ded618b5dc713fdf9b0db8ebd5bb3322d3011a703119d3b',
-  'testnet': '22231e8219a0617a0ded618b5dc713fdf9b0db8ebd5bb3322d3011a703119d3b'
 };
 
 // These tests require a running bitcoind instance
 describe('Integration with ' + network.name + ' bitcoind', function() {
-
   this.timeout(15000);
-  var opts = {
+  const opts = {
     host: 'localhost',
     network: network.name
   };
   it('handshakes', function(cb) {
-    var peer = new Peer(opts);
+    const peer = new Peer(opts);
     peer.once('version', function(m) {
       m.version.should.be.above(70000);
-      m.services.toString().should.equal('1');
+      m.services.and(new BN(1)).toString().should.equal('1');
       Math.abs(new Date() - m.timestamp).should.be.below(10000); // less than 10 seconds of time difference
       m.nonce.length.should.equal(8);
       m.startHeight.should.be.above(300000);
@@ -62,8 +50,8 @@ describe('Integration with ' + network.name + ' bitcoind', function() {
     });
     peer.connect();
   });
-  var connect = function(cb) {
-    var peer = new Peer(opts);
+  const connect = function(cb) {
+    const peer = new Peer(opts);
     peer.once('ready', function() {
       cb(peer);
     });
@@ -75,8 +63,8 @@ describe('Integration with ' + network.name + ' bitcoind', function() {
   it('connects', function(cb) {
     connect(function(peer) {
       peer.version.should.be.above(70000);
-      _.isString(peer.subversion).should.equal(true);
-      _.isNumber(peer.bestHeight).should.equal(true);
+      (typeof peer.subversion === 'string').should.equal(true);
+      (typeof peer.bestHeight === 'number').should.equal(true);
       cb();
     });
   });
@@ -93,14 +81,14 @@ describe('Integration with ' + network.name + ' bitcoind', function() {
   it('handles addr', function(cb) {
     connect(function(peer) {
       peer.once('addr', function(message) {
-        message.addresses.forEach(function(address) {
+        for (const address of message.addresses) {
           (address.time instanceof Date).should.equal(true);
           should.exist(address.ip);
           (address.services instanceof BN).should.equal(true);
-        });
+        }
         cb();
       });
-      var message = messages.GetAddr();
+      const message = messages.GetAddr();
       peer.sendMessage(message);
     });
   });
@@ -115,23 +103,23 @@ describe('Integration with ' + network.name + ' bitcoind', function() {
         cb();
       });
       peer.once('inv', function(message) {
-        var get = messages.GetData(message.inventory);
+        const get = messages.GetData(message.inventory);
         peer.sendMessage(get);
       });
     });
   });
   it('sends tx inv and receives getdata for that tx', function(cb) {
     connect(function(peer) {
-      var type = Inventory.TYPE.TX;
-      var inv = [{
+      const type = Inventory.TYPE.TX;
+      const inv = [{
         type: type,
-        hash: new Buffer(Random.getRandomBuffer(32)) // needs to be random for repeatability
+        hash: Buffer.from(Random.getRandomBuffer(32)) // needs to be random for repeatability
       }];
       peer.once('getdata', function(message) {
         message.inventory[0].should.deep.equal(inv[0]);
         cb();
       });
-      var message = messages.Inventory(inv);
+      const message = messages.Inventory(inv);
       message.inventory[0].hash.length.should.equal(32);
       peer.sendMessage(message);
     });
@@ -142,27 +130,27 @@ describe('Integration with ' + network.name + ' bitcoind', function() {
         (message.block instanceof Block).should.equal(true);
         cb();
       });
-      var message = messages.GetData.forBlock(blockHash[network.name]);
+      const message = messages.GetData.forBlock(blockHash[network.name]);
       peer.sendMessage(message);
     });
   });
-  var fakeHash = 'e2dfb8afe1575bfacae1a0b4afc49af7ddda69285857267bae0e22be15f74a3a';
+  const fakeHash = 'e2dfb8afe1575bfacae1a0b4afc49af7ddda69285857267bae0e22be15f74a3a';
   it('handles request tx data not found', function(cb) {
     connect(function(peer) {
-      var expected = messages.NotFound.forTransaction(fakeHash);
+      const expected = messages.NotFound.forTransaction(fakeHash);
       peer.once('notfound', function(message) {
         message.command.should.equal('notfound');
         message.inventory[0].type.should.equal(Inventory.TYPE.TX);
-        var expectedHash = expected.inventory[0].hash.toString('hex');
+        const expectedHash = expected.inventory[0].hash.toString('hex');
         message.inventory[0].hash.toString('hex').should.equal(expectedHash);
         cb();
       });
-      var message = messages.GetData.forTransaction(fakeHash);
+      const message = messages.GetData.forTransaction(fakeHash);
       peer.sendMessage(message);
     });
   });
-  var from = [blockHash[network.name]];
-  var stop = stopBlock[network.name];
+  const from = [blockHash[network.name]];
+  const stop = stopBlock[network.name];
   it('gets headers', function(cb) {
     connect(function(peer) {
       peer.once('headers', function(message) {
@@ -170,7 +158,7 @@ describe('Integration with ' + network.name + ' bitcoind', function() {
         message.headers.length.should.equal(3);
         cb();
       });
-      var message = messages.GetHeaders({
+      const message = messages.GetHeaders({
         starts: from,
         stop: stop
       });
@@ -187,19 +175,19 @@ describe('Integration with ' + network.name + ' bitcoind', function() {
           cb();
         }
       });
-      var message = messages.GetBlocks({
+      const message = messages.GetBlocks({
         starts: from,
         stop: stop
       });
       peer.sendMessage(message);
     });
   });
-  var testInvGetData = function(expected, message, cb) {
+  const testInvGetData = function(expected, message, cb) {
     connect(function(peer) {
       peer.once('getdata', function(message) {
         message.command.should.equal('getdata');
         message.inventory[0].type.should.equal(expected.inventory[0].type);
-        var expectedHash = expected.inventory[0].hash.toString('hex');
+        const expectedHash = expected.inventory[0].hash.toString('hex');
         message.inventory[0].hash.toString('hex').should.equal(expectedHash);
         cb();
       });
@@ -207,15 +195,15 @@ describe('Integration with ' + network.name + ' bitcoind', function() {
     });
   };
   it('sends block inv and receives getdata', function(cb) {
-    var randomHash = new Buffer(Random.getRandomBuffer(32)); // slow buffer
-    var expected = messages.GetData.forBlock(randomHash);
-    var message = messages.Inventory.forBlock(randomHash);
+    const randomHash = Buffer.from(Random.getRandomBuffer(32)); // slow buffer
+    const expected = messages.GetData.forBlock(randomHash);
+    const message = messages.Inventory.forBlock(randomHash);
     testInvGetData(expected, message, cb);
   });
   it('sends tx inv and receives getdata', function(cb) {
-    var randomHash = new Buffer(Random.getRandomBuffer(32)); // slow buffer
-    var expected = messages.GetData.forTransaction(randomHash);
-    var message = messages.Inventory.forTransaction(randomHash);
+    const randomHash = Buffer.from(Random.getRandomBuffer(32)); // slow buffer
+    const expected = messages.GetData.forTransaction(randomHash);
+    const message = messages.Inventory.forTransaction(randomHash);
     testInvGetData(expected, message, cb);
   });
 });

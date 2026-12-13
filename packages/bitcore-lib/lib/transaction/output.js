@@ -1,33 +1,55 @@
 'use strict';
 
-var _ = require('lodash');
-var BN = require('../crypto/bn');
-var buffer = require('buffer');
-var bufferUtil = require('../util/buffer');
-var JSUtil = require('../util/js');
-var BufferWriter = require('../encoding/bufferwriter');
-var Script = require('../script');
-var $ = require('../util/preconditions');
-var errors = require('../errors');
+const BN = require('../crypto/bn');
+const TaggedHash = require('../crypto/taggedhash');
+const BufferWriter = require('../encoding/bufferwriter');
+const errors = require('../errors');
+const Script = require('../script');
+const Interpreter = require('../script/interpreter');
+const bufferUtil = require('../util/buffer');
+const JSUtil = require('../util/js');
+const $ = require('../util/preconditions');
 
-var MAX_SAFE_INTEGER = 0x1fffffffffffff;
+const MAX_SAFE_INTEGER = 0x1fffffffffffff;
 
 function Output(args) {
   if (!(this instanceof Output)) {
     return new Output(args);
   }
-  if (_.isObject(args)) {
+  if (typeof args === 'object' && args !== null) {
     this.satoshis = args.satoshis;
     if (bufferUtil.isBuffer(args.script)) {
-      this._scriptBuffer = args.script;
+      this.setScriptFromBuffer(args.script);
     } else {
-      var script;
-      if (_.isString(args.script) && JSUtil.isHexa(args.script)) {
-        script = new buffer.Buffer(args.script, 'hex');
+      let script;
+      if (typeof args.script === 'string' && JSUtil.isHexa(args.script)) {
+        script = Buffer.from(args.script, 'hex');
       } else {
         script = args.script;
       }
       this.setScript(script);
+    }
+
+    if (args.type === 'taproot') {
+      this._branch = [];
+      this._isValid = true; // true because _branch is empty
+      Object.defineProperty(this, 'isValid', {
+        configurable: false,
+        enumerable: false,
+        get: function() {
+          return this._isValid || this._branch.length === 0;
+        },
+        set: function(isValid) {
+          this._isValid = isValid;
+        }
+      });
+      Object.defineProperty(this, 'isComplete', {
+        configurable: false,
+        enumerable: false,
+        get: function() {
+          return this.isValid && (this._branch.length === 0 || (this._branch.length === 1 && !!this._branch[0]));
+        }
+      });
     }
   } else {
     throw new TypeError('Unrecognized argument for Output');
@@ -58,7 +80,7 @@ Object.defineProperty(Output.prototype, 'satoshis', {
     if (num instanceof BN) {
       this._satoshisBN = num;
       this._satoshis = num.toNumber();
-    } else if (_.isString(num)) {
+    } else if (typeof num === 'string') {
       this._satoshis = parseInt(num);
       this._satoshisBN = BN.fromNumber(this._satoshis);
     } else {
@@ -90,7 +112,7 @@ Output.prototype.invalidSatoshis = function() {
 };
 
 Output.prototype.toObject = Output.prototype.toJSON = function toObject() {
-  var obj = {
+  const obj = {
     satoshis: this.satoshis
   };
   obj.script = this._scriptBuffer.toString('hex');
@@ -106,7 +128,7 @@ Output.prototype.setScriptFromBuffer = function(buffer) {
   try {
     this._script = Script.fromBuffer(this._scriptBuffer);
     this._script._isOutput = true;
-  } catch(e) {
+  } catch (e) {
     if (e instanceof errors.Script.InvalidBuffer) {
       this._script = null;
     } else {
@@ -120,7 +142,7 @@ Output.prototype.setScript = function(script) {
     this._scriptBuffer = script.toBuffer();
     this._script = script;
     this._script._isOutput = true;
-  } else if (_.isString(script)) {
+  } else if (typeof script === 'string') {
     this._script = Script.fromString(script);
     this._scriptBuffer = this._script.toBuffer();
     this._script._isOutput = true;
@@ -133,7 +155,7 @@ Output.prototype.setScript = function(script) {
 };
 
 Output.prototype.inspect = function() {
-  var scriptStr;
+  let scriptStr;
   if (this.script) {
     scriptStr = this.script.inspect();
   } else {
@@ -143,13 +165,13 @@ Output.prototype.inspect = function() {
 };
 
 Output.fromBufferReader = function(br) {
-  var obj = {};
+  const obj = {};
   obj.satoshis = br.readUInt64LEBN();
-  var size = br.readVarintNum();
+  const size = br.readVarintNum();
   if (size !== 0) {
     obj.script = br.read(size);
   } else {
-    obj.script = new buffer.Buffer([]);
+    obj.script = Buffer.from([]);
   }
   return new Output(obj);
 };
@@ -159,10 +181,116 @@ Output.prototype.toBufferWriter = function(writer) {
     writer = new BufferWriter();
   }
   writer.writeUInt64LEBN(this._satoshisBN);
-  var script = this._scriptBuffer;
+  const script = this._scriptBuffer;
   writer.writeVarintNum(script.length);
   writer.write(script);
   return writer;
+};
+
+Output.prototype.calculateSize = function() {
+  let result = 8; // satoshis
+  result += BufferWriter.varintBufNum(this._scriptBuffer.length).length;
+  result += this._scriptBuffer.length;
+  return result;
+};
+
+/**
+ * Taproot only
+ * Add a new script at a certain depth in the tree. Add() operations must be called
+ *  in depth-first traversal order of binary tree. If track is true, it will be included in
+ *  the GetSpendData() output.
+ * @param {Number} depth Tree depth at which to insert the node (depth is 0-based)
+ * @param {Script} script 
+ * @param {Number} leafVersion 
+ * @param {Boolean} track If true, the leaf will be included in GetSpendData() output
+ */
+Output.prototype.add = function(depth, script, leafVersion, track = true) {
+  // eslint-disable-next-line no-bitwise
+  $.checkArgument((leafVersion & ~Interpreter.TAPROOT_LEAF_MASK) === 0, 'invalid leafVersion');
+  if (!this.isValid) {
+    return;
+  }
+
+  const node = {
+    hash: TaggedHash.TAPLEAF.writeUInt8(leafVersion).write(script.toBuffer()).finalize(),
+    leaves: []
+  };
+  if (track) {
+    const leafInfo = {
+      script,
+      leafVersion,
+      merkleBranch: []
+    };
+    node.leaves.push(leafInfo);
+  }
+  this._insertNode(node, depth);
+  return this;
+};
+
+
+Output.prototype._insertNode = function(node, depth) {
+  $.checkArgument(depth >= 0 && depth <= Interpreter.TAPROOT_CONTROL_MAX_NODE_COUNT, 'invalid depth');
+  /* We cannot insert a leaf at a lower depth while a deeper branch is unfinished. Doing
+   * so would mean the Add() invocations do not correspond to a DFS traversal of a
+   * binary tree. */
+  if (depth + 1 < this._branch.length) {
+    this.isValid = false;
+    return;
+  }
+  /* As long as an entry in the branch exists at the specified depth, combine it and propagate up.
+   * The 'node' variable is overwritten here with the newly combined node. */
+  while (this.isValid && this._branch.length > depth && this._branch[depth]) {
+    node = this._combineNodes(node, this._branch[depth]);
+    this._branch.pop();
+    if (depth == 0) {
+      this.isValid = false; /* Can't propagate further up than the root */
+    }
+    depth--;
+  }
+  if (this.isValid) {
+    /* Make sure the branch is big enough to place the new node. */
+    if (this._branch.length <= depth) {
+      this._branch = this._branch.concat(new Array(depth + 1 - this._branch.length).fill(null));
+    }
+    $.checkState(!this._branch[depth]);
+    this._branch[depth] = node;
+  }
+};
+
+Output.prototype._combineNodes = function(a, b) {
+  const ret = {
+    hash: null,
+    leaves: []
+  };
+  /* Iterate over all tracked leaves in a, add b's hash to their Merkle branch, and move them to ret. */
+  for (const leaf of a.leaves) {
+    leaf.merkleBranch.push(b.hash);
+    ret.leaves.push(leaf);
+  }
+  /* Iterate over all tracked leaves in b, add a's hash to their Merkle branch, and move them to ret. */
+  for (const leaf of b.leaves) {
+    leaf.merkleBranch.push(a.hash);
+    ret.leaves.push(leaf);
+  }
+  /* Lexicographically sort a and b's hash, and compute parent hash. */
+  if (a.hash.compare(b.hash) === -1) {
+    ret.hash = TaggedHash.TAPBRANCH.write(a.hash).write(b.hash).finalize();
+  } else {
+    ret.hash = TaggedHash.TAPBRANCH.write(b.hash).write(a.hash).finalize();
+  }
+  return ret;
+};
+
+
+/**
+ * Finalize the construction. Can only be called when IsComplete() is true.
+ *  internal_key.IsFullyValid() must be true.
+ * @param {PublicKey} pubKey 
+ * @returns {{ parity: Number, tweakedPubKey: Buffer }}
+ */
+Output.prototype.finalize = function(pubKey) {
+  $.checkState(this.isComplete === true, 'finalize can only be called when isComplete is true');
+  return pubKey.createTapTweak(this._branch.length === 0 ? null : this._branch[0].hash);
 };
 
 module.exports = Output;

@@ -1,0 +1,64 @@
+{
+  "name": "bitcore-lib-xvg",
+  "version": "8.1.1",
+  "description": "JavaScript library for Verge addresses, keys, and transactions.",
+  "author": "BitPay <dev@bitpay.com>",
+  "main": "index.js",
+  "scripts": {
+    "test": "node scripts/test.cjs && node --test test/verge/*.test.cjs",
+    "test:upstream": "mocha --require test/support/bitcoin-fixtures.cjs \"test/**/*.js\"",
+    "test:ci": "npm test",
+    "build": "node scripts/build.cjs",
+    "test:build": "node scripts/test-browser.cjs"
+  },
+  "keywords": [
+    "bitcoin",
+    "transaction",
+    "address",
+    "p2p",
+    "ecies",
+    "cryptocurrency",
+    "blockchain",
+    "payment",
+    "bip21",
+    "bip32",
+    "bip37",
+    "bip69",
+    "bip70",
+    "multisig"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vergecurrency/bitcore-lib-xvg.git"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.5.0",
+    "bn.js": "^4.12.5",
+    "bs58": "^6.0.0",
+    "elliptic": "^6.6.1",
+    "inherits": "^2.0.4",
+    "lodash": "^4.18.1",
+    "bech32": "^2.0.0",
+    "@noble/post-quantum": "^0.8.0"
+  },
+  "devDependencies": {
+    "assert": "^2.1.0",
+    "buffer": "^6.0.3",
+    "chai": "^4.5.0",
+    "esbuild": "^0.28.2",
+    "mocha": "^12.0.3",
+    "sinon": "^22.1.0",
+    "url": "^0.11.4",
+    "process": "^0.11.10"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "files": [
+    "index.js",
+    "lib",
+    "dist",
+    "docs"
+  ]
+}

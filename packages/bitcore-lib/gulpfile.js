@@ -1,4 +1,7 @@
 'use strict';
 
-var startGulp = require('bitcore-build');
-module.exports = startGulp('lib');
+const startGulp = require('@bitpay-labs/bitcore-build');
+
+module.exports = startGulp('lib', {
+  browserRunner: 'webdriverio'
+});

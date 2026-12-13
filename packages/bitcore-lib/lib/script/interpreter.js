@@ -1,13 +1,17 @@
 'use strict';
 
-var _ = require('lodash');
-
-var Script = require('./script');
-var Opcode = require('../opcode');
-var BN = require('../crypto/bn');
-var Hash = require('../crypto/hash');
-var Signature = require('../crypto/signature');
-var PublicKey = require('../publickey');
+const BN = require('../crypto/bn');
+const Hash = require('../crypto/hash');
+const Signature = require('../crypto/signature');
+const TaggedHash = require('../crypto/taggedhash');
+const BufferWriter = require('../encoding/bufferwriter');
+const Opcode = require('../opcode');
+const PublicKey = require('../publickey');
+const SighashSchnorr = require('../transaction/sighashschnorr');
+const SighashWitness = require('../transaction/sighashwitness');
+const JSUtil = require('../util/js');
+const $ = require('../util/preconditions');
+const Script = require('./script');
 
 /**
  * Bitcoin transactions contain scripts. Each input has a script called the
@@ -19,7 +23,7 @@ var PublicKey = require('../publickey');
  * The primary way to use this class is via the verify function.
  * e.g., Interpreter().verify( ... );
  */
-var Interpreter = function Interpreter(obj) {
+const Interpreter = function Interpreter(obj) {
   if (!(this instanceof Interpreter)) {
     return new Interpreter(obj);
   }
@@ -31,28 +35,30 @@ var Interpreter = function Interpreter(obj) {
   }
 };
 
-Interpreter.prototype.verifyWitnessProgram = function(version, program, witness, satoshis, flags) {
 
-  var scriptPubKey = new Script();
-  var stack = [];
+Interpreter.prototype.verifyWitnessProgram = function(version, program, witness, satoshis, flags, isP2SH) {
+
+  let scriptPubKey = new Script();
+  let stack = [];
 
   if (version === 0) {
-    if (program.length === 32) {
+    if (program.length === Interpreter.WITNESS_V0_SCRIPTHASH_SIZE) {
       if (witness.length === 0) {
         this.errstr = 'SCRIPT_ERR_WITNESS_PROGRAM_WITNESS_EMPTY';
         return false;
       }
 
-      var scriptPubKeyBuffer = witness[witness.length - 1];
+      const scriptPubKeyBuffer = witness[witness.length - 1];
       scriptPubKey = new Script(scriptPubKeyBuffer);
-      var hash = Hash.sha256(scriptPubKeyBuffer);
+      const hash = Hash.sha256(scriptPubKeyBuffer);
       if (hash.toString('hex') !== program.toString('hex')) {
         this.errstr = 'SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH';
         return false;
       }
 
       stack = witness.slice(0, -1);
-    } else if (program.length === 20) {
+      return this.executeWitnessScript(scriptPubKey, stack, Signature.Version.WITNESS_V0, satoshis, flags);
+    } else if (program.length === Interpreter.WITNESS_V0_KEYHASH_SIZE) {
       if (witness.length !== 2) {
         this.errstr = 'SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH';
         return false;
@@ -65,16 +71,120 @@ Interpreter.prototype.verifyWitnessProgram = function(version, program, witness,
       scriptPubKey.add(Opcode.OP_CHECKSIG);
 
       stack = witness;
-
+      return this.executeWitnessScript(scriptPubKey, stack, Signature.Version.WITNESS_V0, satoshis, flags);
     } else {
       this.errstr = 'SCRIPT_ERR_WITNESS_PROGRAM_WRONG_LENGTH';
       return false;
     }
+  } else if (version === 1 && program.length == Interpreter.WITNESS_V1_TAPROOT_SIZE && !isP2SH) {
+    const execdata = { annexPresent: false };
+    // BIP341 Taproot: 32-byte non-P2SH witness v1 program (which encodes a P2C-tweaked pubkey)
+    if (!(flags & Interpreter.SCRIPT_VERIFY_TAPROOT)) {
+      return true;
+    }
+    stack = Array.from(witness);
+    if (stack.length == 0) {
+      this.errstr = 'SCRIPT_ERR_WITNESS_PROGRAM_WITNESS_EMPTY';
+      return false;
+    }
+    if (stack.length >= 2 && stack[stack.length - 1].length && stack[stack.length - 1][0] === Script.ANNEX_TAG) {
+      // Drop annex (this is non-standard; see IsWitnessStandard)
+      const annex = stack.pop();
+      const annexWriter = new BufferWriter();
+      annexWriter.writeVarintNum(annex.length);
+      annexWriter.write(annex);
+      execdata.annexHash = Hash.sha256(annexWriter.toBuffer());
+      execdata.annexPresent = true;
+    }
+    execdata.annexInit = true;
+    if (stack.length === 1) {
+      // Key path spending (stack size is 1 after removing optional annex)
+      return this.checkSchnorrSignature(stack[0], program, Signature.Version.TAPROOT, execdata);
+    } else {
+      // Script path spending (stack size is >1 after removing optional annex)
+      const control = stack.pop();
+      const scriptPubKeyBuf = stack.pop();
+
+      if (
+        control.length < Interpreter.TAPROOT_CONTROL_BASE_SIZE ||
+        control.length > Interpreter.TAPROOT_CONTROL_MAX_SIZE ||
+        ((control.length - Interpreter.TAPROOT_CONTROL_BASE_SIZE) % Interpreter.TAPROOT_CONTROL_NODE_SIZE) != 0
+      ) {
+        this.errstr = 'SCRIPT_ERR_TAPROOT_WRONG_CONTROL_SIZE';
+        return false;
+      }
+      execdata.tapleafHash = Interpreter.computeTapleafHash(control[0] & Interpreter.TAPROOT_LEAF_MASK, scriptPubKeyBuf);
+      if (!Interpreter.verifyTaprootCommitment(control, program, execdata.tapleafHash)) {
+        this.errstr = 'SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH';
+        return false;
+      }
+      execdata.tapleafHashInit = true;
+      if ((control[0] & Interpreter.TAPROOT_LEAF_MASK) === Interpreter.TAPROOT_LEAF_TAPSCRIPT) {
+        // Tapscript (leaf version 0xc0)
+        let witnessSize;
+        {
+          const bw = new BufferWriter();
+          bw.writeVarintNum(witness.length);
+          for (const element of witness) {
+            bw.writeVarintNum(element.length);
+            bw.write(element);
+          }
+          witnessSize = bw.toBuffer().length;
+        }
+
+        try {
+          scriptPubKey = new Script(scriptPubKeyBuf);
+        } catch {
+          // Note how this condition would not be reached if an unknown OP_SUCCESSx was found
+          this.errstr = 'SCRIPT_ERR_BAD_OPCODE';
+          return false;
+        }
+
+        execdata.validationWeightLeft = witnessSize + Script.VALIDATION_WEIGHT_OFFSET;
+        execdata.validationWeightLeftInit = true;
+        return this.executeWitnessScript(scriptPubKey, stack, Signature.Version.TAPSCRIPT, satoshis, flags, execdata);
+      }
+      // If none of the above conditions are met then this must be an upgraded taproot version.
+      if (flags & Interpreter.SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION) {
+        this.errstr = 'SCRIPT_ERR_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION';
+        return false;
+      }
+      // Future softfork compatibility
+      return true;
+    }
   } else if ((flags & Interpreter.SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM)) {
     this.errstr = 'SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM';
     return false;
-  } else {
-    return true;
+  }
+  // Other version/size/p2sh combinations return true for future softfork compatibility
+  return true;
+};
+
+
+Interpreter.prototype.executeWitnessScript = function(scriptPubKey, stack, sigversion, satoshis, flags, execdata) {
+  if (sigversion === Signature.Version.TAPSCRIPT) {
+    for (const chunk of scriptPubKey.chunks) {
+      // New opcodes will be listed here. May use a different sigversion to modify existing opcodes.
+      if (Opcode.isOpSuccess(chunk.opcodenum)) {
+        if (flags & Interpreter.SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS) {
+          this.errstr = 'SCRIPT_ERR_DISCOURAGE_OP_SUCCESS';
+          return false;
+        }
+        return true;
+      }
+    }
+
+    // Tapscript enforces initial stack size limits (altstack is empty here)
+    if (stack.length > Interpreter.MAX_STACK_SIZE) {
+      this.errstr = 'SCRIPT_ERR_STACK_SIZE';
+      return false;
+    }
+  }
+
+  // Disallow stack item size > MAX_SCRIPT_ELEMENT_SIZE in witness stack
+  if (stack.length && stack.some(elem => elem.length > Interpreter.MAX_SCRIPT_ELEMENT_SIZE)) {
+    this.errstr = 'SCRIPT_ERR_PUSH_SIZE';
+    return false;
   }
 
   this.initialize();
@@ -82,9 +192,10 @@ Interpreter.prototype.verifyWitnessProgram = function(version, program, witness,
   this.set({
     script: scriptPubKey,
     stack: stack,
-    sigversion: 1,
+    sigversion: sigversion,
     satoshis: satoshis,
     flags: flags,
+    execdata: execdata
   });
 
   if (!this.evaluate()) {
@@ -96,7 +207,7 @@ Interpreter.prototype.verifyWitnessProgram = function(version, program, witness,
     return false;
   }
 
-  var buf = this.stack[this.stack.length - 1];
+  const buf = this.stack[this.stack.length - 1];
   if (!Interpreter.castToBool(buf)) {
     this.errstr = 'SCRIPT_ERR_EVAL_FALSE_IN_STACK';
     return false;
@@ -124,20 +235,20 @@ Interpreter.prototype.verifyWitnessProgram = function(version, program, witness,
  */
 Interpreter.prototype.verify = function(scriptSig, scriptPubkey, tx, nin, flags, witness, satoshis) {
 
-  var Transaction = require('../transaction');
-  if (_.isUndefined(tx)) {
+  const Transaction = require('../transaction');
+  if (tx == null) {
     tx = new Transaction();
   }
-  if (_.isUndefined(nin)) {
+  if (nin == null) {
     nin = 0;
   }
-  if (_.isUndefined(flags)) {
+  if (flags == null) {
     flags = 0;
   }
-  if (_.isUndefined(witness)) {
+  if (witness == null) {
     witness = null;
   }
-  if (_.isUndefined(satoshis)) {
+  if (satoshis == null) {
     satoshis = 0;
   }
 
@@ -145,11 +256,11 @@ Interpreter.prototype.verify = function(scriptSig, scriptPubkey, tx, nin, flags,
     script: scriptSig,
     tx: tx,
     nin: nin,
-    sigversion: 0,
+    sigversion: Signature.Version.BASE,
     satoshis: 0,
     flags: flags
   });
-  var stackCopy;
+  let stackCopy;
 
   if ((flags & Interpreter.SCRIPT_VERIFY_SIGPUSHONLY) !== 0 && !scriptSig.isPushOnly()) {
     this.errstr = 'SCRIPT_ERR_SIG_PUSHONLY';
@@ -165,7 +276,7 @@ Interpreter.prototype.verify = function(scriptSig, scriptPubkey, tx, nin, flags,
     stackCopy = this.stack.slice();
   }
 
-  var stack = this.stack;
+  let stack = this.stack;
   this.initialize();
   this.set({
     script: scriptPubkey,
@@ -185,21 +296,22 @@ Interpreter.prototype.verify = function(scriptSig, scriptPubkey, tx, nin, flags,
     return false;
   }
 
-  var buf = this.stack[this.stack.length - 1];
+  const buf = this.stack[this.stack.length - 1];
   if (!Interpreter.castToBool(buf)) {
     this.errstr = 'SCRIPT_ERR_EVAL_FALSE_IN_STACK';
     return false;
   }
 
-  var hadWitness = false;
+  let hadWitness = false;
   if ((flags & Interpreter.SCRIPT_VERIFY_WITNESS)) {
-    var witnessValues = {};
+    const witnessValues = {};
     if (scriptPubkey.isWitnessProgram(witnessValues)) {
       hadWitness = true;
       if (scriptSig.toBuffer().length !== 0) {
+        this.errstr = 'SCRIPT_ERR_WITNESS_MALLEATED';
         return false;
       }
-      if (!this.verifyWitnessProgram(witnessValues.version, witnessValues.program, witness, satoshis, this.flags)) {
+      if (!this.verifyWitnessProgram(witnessValues.version, witnessValues.program, witness, satoshis, this.flags, /* isP2SH */ false)) {
         return false;
       }
     }
@@ -220,8 +332,8 @@ Interpreter.prototype.verify = function(scriptSig, scriptPubkey, tx, nin, flags,
       throw new Error('internal error - stack copy empty');
     }
 
-    var redeemScriptSerialized = stackCopy[stackCopy.length - 1];
-    var redeemScript = Script.fromBuffer(redeemScriptSerialized);
+    const redeemScriptSerialized = stackCopy[stackCopy.length - 1];
+    const redeemScript = Script.fromBuffer(redeemScriptSerialized);
     stackCopy.pop();
 
     this.initialize();
@@ -248,17 +360,17 @@ Interpreter.prototype.verify = function(scriptSig, scriptPubkey, tx, nin, flags,
       return false;
     }
     if ((flags & Interpreter.SCRIPT_VERIFY_WITNESS)) {
-      var p2shWitnessValues = {};
+      const p2shWitnessValues = {};
       if (redeemScript.isWitnessProgram(p2shWitnessValues)) {
         hadWitness = true;
-        var redeemScriptPush = new Script();
+        const redeemScriptPush = new Script();
         redeemScriptPush.add(redeemScript.toBuffer());
         if (scriptSig.toHex() !== redeemScriptPush.toHex()) {
           this.errstr = 'SCRIPT_ERR_WITNESS_MALLEATED_P2SH';
           return false;
         }
 
-        if (!this.verifyWitnessProgram(p2shWitnessValues.version, p2shWitnessValues.program, witness, satoshis, this.flags)) {
+        if (!this.verifyWitnessProgram(p2shWitnessValues.version, p2shWitnessValues.program, witness, satoshis, this.flags, /* isP2SH */ true)) {
           return false;
         }
         // Bypass the cleanstack check at the end. The actual stack is obviously not clean
@@ -273,16 +385,20 @@ Interpreter.prototype.verify = function(scriptSig, scriptPubkey, tx, nin, flags,
   // a clean stack (the P2SH inputs remain). The same holds for witness
   // evaluation.
   if ((this.flags & Interpreter.SCRIPT_VERIFY_CLEANSTACK) != 0) {
-      // Disallow CLEANSTACK without P2SH, as otherwise a switch
-      // CLEANSTACK->P2SH+CLEANSTACK would be possible, which is not a
-      // softfork (and P2SH should be one).
-      if ((this.flags & Interpreter.SCRIPT_VERIFY_P2SH) == 0)
-        throw 'flags & SCRIPT_VERIFY_P2SH';
+    // Disallow CLEANSTACK without P2SH, as otherwise a switch
+    // CLEANSTACK->P2SH+CLEANSTACK would be possible, which is not a
+    // softfork (and P2SH should be one).
+    if (
+      (this.flags & Interpreter.SCRIPT_VERIFY_P2SH) == 0 ||
+        (this.flags & Interpreter.SCRIPT_VERIFY_WITNESS) == 0
+    ) {
+      throw 'flags & SCRIPT_VERIFY_P2SH';
+    }
 
-      if (stackCopy.length != 1) {
-        this.errstr = 'SCRIPT_ERR_CLEANSTACK';
-        return false;
-      }
+    if (stackCopy.length != 1) {
+      this.errstr = 'SCRIPT_ERR_CLEANSTACK';
+      return false;
+    }
   }
 
   if ((this.flags & Interpreter.SCRIPT_VERIFY_WITNESS)) {
@@ -302,33 +418,37 @@ Interpreter.prototype.initialize = function(obj) {
   this.altstack = [];
   this.pc = 0;
   this.satoshis = 0;
-  this.sigversion = 0;
+  this.sigversion = Signature.Version.BASE;
   this.pbegincodehash = 0;
   this.nOpCount = 0;
   this.vfExec = [];
   this.errstr = '';
   this.flags = 0;
+  this.execdata = {};
 };
 
 Interpreter.prototype.set = function(obj) {
   this.script = obj.script || this.script;
   this.tx = obj.tx || this.tx;
-  this.nin = typeof obj.nin !== 'undefined' ? obj.nin : this.nin;
+  this.nin = typeof obj.nin === 'undefined' ? this.nin : parseInt(obj.nin);
   this.stack = obj.stack || this.stack;
-  this.altstack = obj.altack || this.altstack;
-  this.pc = typeof obj.pc !== 'undefined' ? obj.pc : this.pc;
-  this.pbegincodehash = typeof obj.pbegincodehash !== 'undefined' ? obj.pbegincodehash : this.pbegincodehash;
-  this.sigversion = typeof obj.sigversion !== 'undefined' ? obj.sigversion : this.sigversion;
-  this.satoshis = typeof obj.satoshis !== 'undefined' ? obj.satoshis : this.satoshis;
-  this.nOpCount = typeof obj.nOpCount !== 'undefined' ? obj.nOpCount : this.nOpCount;
+  this.altstack = obj.altstack || this.altstack;
+  this.pc = typeof obj.pc === 'undefined' ? this.pc : obj.pc;
+  this.pbegincodehash = typeof obj.pbegincodehash === 'undefined' ? this.pbegincodehash : obj.pbegincodehash;
+  this.sigversion = typeof obj.sigversion === 'undefined' ? this.sigversion : obj.sigversion;
+  this.satoshis = typeof obj.satoshis === 'undefined' ? this.satoshis : obj.satoshis;
+  this.nOpCount = typeof obj.nOpCount === 'undefined' ? this.nOpCount : obj.nOpCount;
   this.vfExec = obj.vfExec || this.vfExec;
   this.errstr = obj.errstr || this.errstr;
-  this.flags = typeof obj.flags !== 'undefined' ? obj.flags : this.flags;
+  this.flags = typeof obj.flags === 'undefined' ? this.flags : obj.flags;
+  this.execdata = typeof obj.execdata === 'undefined' ? this.execdata : (obj.execdata || {});
 };
 
 Interpreter.true = Buffer.from([1]);
 Interpreter.false = Buffer.from([]);
 
+Interpreter.MAX_SCRIPT_SIZE = 10000;
+Interpreter.MAX_STACK_SIZE = 1000;
 Interpreter.MAX_SCRIPT_ELEMENT_SIZE = 520;
 
 Interpreter.LOCKTIME_THRESHOLD = 500000000;
@@ -337,9 +457,6 @@ Interpreter.LOCKTIME_THRESHOLD_BN = new BN(Interpreter.LOCKTIME_THRESHOLD);
 // flags taken from bitcoind
 // bitcoind commit: b5d1b1092998bc95313856d535c632ea5a8f9104
 Interpreter.SCRIPT_VERIFY_NONE = 0;
-
-// Making v1-v16 witness program non-standard
-Interpreter.SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM = (1 << 12);
 
 // Evaluate P2SH subscripts (softfork safe, BIP16).
 Interpreter.SCRIPT_VERIFY_P2SH = (1 << 0);
@@ -387,17 +504,26 @@ Interpreter.SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS = (1 << 7);
 // be true".
 // (softfork safe, BIP62 rule 6)
 // Note: CLEANSTACK should never be used without P2SH or WITNESS.
-Interpreter.SCRIPT_VERIFY_CLEANSTACK = (1 << 8),
+Interpreter.SCRIPT_VERIFY_CLEANSTACK = (1 << 8);
 
-// CLTV See BIP65 for details.
+// Verify CHECKLOCKTIMEVERIFY
+//
+// See BIP65 for details.
 Interpreter.SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY = (1 << 9);
-Interpreter.SCRIPT_VERIFY_WITNESS = (1 << 10);
-Interpreter.SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS = (1 << 11);
 
 // support CHECKSEQUENCEVERIFY opcode
 //
 // See BIP112 for details
 Interpreter.SCRIPT_VERIFY_CHECKSEQUENCEVERIFY = (1 << 10);
+
+// Support segregated witness
+//
+Interpreter.SCRIPT_VERIFY_WITNESS = (1 << 11);
+
+// Making v1-v16 witness program non-standard
+//
+Interpreter.SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM = (1 << 12);
+
 
 //
 // Segwit script only: Require the argument of OP_IF/NOTIF to be exactly
@@ -422,9 +548,23 @@ Interpreter.SCRIPT_ENABLE_SIGHASH_FORKID = (1 << 16);
 //
 Interpreter.SCRIPT_ENABLE_REPLAY_PROTECTION = (1 << 17);
 
-// Enable new opcodes.
+// Making OP_CODESEPARATOR and FindAndDelete fail any non-segwit scripts
 //
-Interpreter.SCRIPT_ENABLE_MONOLITH_OPCODES = (1 << 18);
+Interpreter.SCRIPT_VERIFY_CONST_SCRIPTCODE = (1 << 16);
+
+// Verify taproot script
+//
+Interpreter.SCRIPT_VERIFY_TAPROOT = (1 << 17);
+
+// Making unknown Taproot leaf versions non-standard
+//
+Interpreter.SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION = (1 << 18);
+
+// Making unknown OP_SUCCESS non-standard
+Interpreter.SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS = (1 << 19);
+
+// Making unknown public key versions (in BIP 342 scripts) non-standard
+Interpreter.SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE = (1 << 20);
 
 
 
@@ -448,9 +588,23 @@ Interpreter.SEQUENCE_LOCKTIME_TYPE_FLAG = (1 << 22);
  */
 Interpreter.SEQUENCE_LOCKTIME_MASK = 0x0000ffff;
 
+/** Signature hash sizes */
+Interpreter.WITNESS_V0_SCRIPTHASH_SIZE = 32;
+Interpreter.WITNESS_V0_KEYHASH_SIZE = 20;
+Interpreter.WITNESS_V1_TAPROOT_SIZE = 32;
+
+Interpreter.TAPROOT_LEAF_MASK = 0xfe;
+Interpreter.TAPROOT_LEAF_TAPSCRIPT = 0xc0;
+Interpreter.TAPROOT_CONTROL_BASE_SIZE = 33;
+Interpreter.TAPROOT_CONTROL_NODE_SIZE = 32;
+Interpreter.TAPROOT_CONTROL_MAX_NODE_COUNT = 128;
+Interpreter.TAPROOT_CONTROL_MAX_SIZE = Interpreter.TAPROOT_CONTROL_BASE_SIZE + Interpreter.TAPROOT_CONTROL_NODE_SIZE * Interpreter.TAPROOT_CONTROL_MAX_NODE_COUNT;
+
+// Conceptually, this doesn't really belong with the Interpreter, but I haven't found a better place for it.
+Interpreter.PROTOCOL_VERSION = 70016;
 
 Interpreter.castToBool = function(buf) {
-  for (var i = 0; i < buf.length; i++) {
+  for (let i = 0; i < buf.length; i++) {
     if (buf[i] !== 0) {
       // can be negative zero
       if (i === buf.length - 1 && buf[i] === 0x80) {
@@ -466,13 +620,13 @@ Interpreter.castToBool = function(buf) {
  * Translated from bitcoind's CheckSignatureEncoding
  */
 Interpreter.prototype.checkSignatureEncoding = function(buf) {
-  var sig;
+  let sig;
 
-    // Empty signature. Not strictly DER encoded, but allowed to provide a
-    // compact way to provide an invalid signature for use with CHECK(MULTI)SIG
-    if (buf.length == 0) {
-        return true;
-    }
+  // Empty signature. Not strictly DER encoded, but allowed to provide a
+  // compact way to provide an invalid signature for use with CHECK(MULTI)SIG
+  if (buf.length == 0) {
+    return true;
+  }
 
   if ((this.flags & (Interpreter.SCRIPT_VERIFY_DERSIG | Interpreter.SCRIPT_VERIFY_LOW_S | Interpreter.SCRIPT_VERIFY_STRICTENC)) !== 0 && !Signature.isTxDER(buf)) {
     this.errstr = 'SCRIPT_ERR_SIG_DER_INVALID_FORMAT';
@@ -504,12 +658,215 @@ Interpreter.prototype.checkPubkeyEncoding = function(buf) {
   }
 
   // Only compressed keys are accepted in segwit
-  if ((this.flags & Interpreter.SCRIPT_VERIFY_WITNESS_PUBKEYTYPE) != 0 && this.sigversion == 1 && !PublicKey.fromBuffer(buf).compressed) {
+  if ((this.flags & Interpreter.SCRIPT_VERIFY_WITNESS_PUBKEYTYPE) != 0 && this.sigversion == Signature.Version.WITNESS_V0 && !PublicKey.fromBuffer(buf).compressed) {
     this.errstr = 'SCRIPT_ERR_WITNESS_PUBKEYTYPE';
     return false;
   }
 
   return true;
+};
+
+
+/**
+ * Verifies ECDSA signature
+ * @param {Signature} sig
+ * @param {PublicKey} pubkey
+ * @param {Number} nin
+ * @param {Script} subscript
+ * @param {Number} satoshis
+ * @returns {Boolean}
+ */
+Interpreter.prototype.checkEcdsaSignature = function(sig, pubkey, nin, subscript, satoshis) {
+  const subscriptBuffer = subscript.toBuffer();
+  const scriptCodeWriter = new BufferWriter();
+  scriptCodeWriter.writeVarintNum(subscriptBuffer.length);
+  scriptCodeWriter.write(subscriptBuffer);
+
+  $.checkState(JSUtil.isNaturalNumber(satoshis));
+  const satoshisBuffer = new BufferWriter().writeUInt64LEBN(new BN(satoshis)).toBuffer();
+
+  const verified = SighashWitness.verify(
+    this,
+    sig,
+    pubkey,
+    nin,
+    scriptCodeWriter.toBuffer(),
+    satoshisBuffer
+  );
+  return verified;
+};
+
+
+/**
+ * Verifies Schnorr signature
+ * @param {Signature|Buffer} sig
+ * @param {PublicKey|Buffer} pubkey
+ * @param {Number} sigversion
+ * @param {Object} execdata
+ * @returns {Boolean}
+ */
+Interpreter.prototype.checkSchnorrSignature = function(sig, pubkey, sigversion, execdata) {
+  $.checkArgument(sig && Buffer.isBuffer(sig), 'Missing sig');
+  $.checkArgument(pubkey && Buffer.isBuffer(pubkey), 'Missing pubkey');
+  $.checkArgument(sigversion, 'Missing sigversion');
+  $.checkArgument(execdata, 'Missing execdata');
+
+  $.checkArgument(pubkey.length === 32, 'Schnorr signatures have 32-byte public keys. The caller is responsible for enforcing this.');
+  // Note that in Tapscript evaluation, empty signatures are treated specially (invalid signature that does not
+  // abort script execution). This is implemented in EvalChecksigTapscript, which won't invoke
+  // CheckSchnorrSignature in that case. In other contexts, they are invalid like every other signature with
+  // size different from 64 or 65.
+  if (!(sig.length === 64 || sig.length === 65)) {
+    this.errstr = 'SCRIPT_ERR_SCHNORR_SIG_SIZE';
+    return false;
+  }
+
+  if (sig.length === 65 && sig[sig.length - 1] === Signature.SIGHASH_DEFAULT) {
+    this.errstr = 'SCRIPT_ERR_SCHNORR_SIG_HASHTYPE';
+    return false;
+  }
+  sig = Signature.fromSchnorr(sig);
+  const verified = SighashSchnorr.verify(
+    this.tx,
+    sig,
+    pubkey,
+    sigversion,
+    this.nin,
+    execdata
+  );
+  return verified;
+};
+
+
+/**
+ * Based on bitcoind's EvalChecksigPreTapscript function
+ * bitcoind commit: a0988140b71485ad12c3c3a4a9573f7c21b1eff8
+ */
+Interpreter.prototype._evalChecksigPreTapscript = function(bufSig, bufPubkey) {
+  $.checkArgument(
+    this.sigversion === Signature.Version.BASE || this.sigversion === Signature.Version.WITNESS_V0,
+    'sigversion must be base or witness_v0'
+  );
+
+  // Success signifies if the signature is valid.
+  // Result signifies the result of this funciton, which also takes flags into account.
+  const retVal = { success: false, result: false };
+
+  const subscript = new Script().set({
+    chunks: this.script.chunks.slice(this.pbegincodehash)
+  });
+
+  // Drop the signature in pre-segwit scripts but not segwit scripts
+  if (this.sigversion === Signature.Version.BASE) {
+    // Drop the signature, since there's no way for a signature to sign itself
+    const tmpScript = new Script().add(bufSig);
+    let found = subscript.chunks.length;
+    subscript.findAndDelete(tmpScript);
+
+    found = found == subscript.chunks.length + 1; // found if a chunk was removed
+    if (found && (this.flags & Interpreter.SCRIPT_VERIFY_CONST_SCRIPTCODE)) {
+      this.errstr = 'SCRIPT_ERR_SIG_FINDANDDELETE';
+      return retVal;
+    }
+  }
+
+  if (!this.checkSignatureEncoding(bufSig) || !this.checkPubkeyEncoding(bufPubkey)) {
+    return retVal;
+  }
+
+  try {
+    const sig = Signature.fromTxFormat(bufSig);
+    const pubkey = PublicKey.fromBuffer(bufPubkey, false);
+    retVal.success = this.tx.verifySignature(sig, pubkey, this.nin, subscript, this.sigversion, this.satoshis);
+  } catch {
+    // invalid sig or pubkey
+    retVal.success = false;
+  }
+
+  if (!retVal.success && (this.flags & Interpreter.SCRIPT_VERIFY_NULLFAIL) && bufSig.length) {
+    this.errstr = 'SCRIPT_ERR_SIG_NULLFAIL';
+    return retVal;
+  }
+
+  // If it reaches here, then true
+  retVal.result = true;
+  return retVal;
+};
+
+
+/**
+ * Based on bitcoind's EvalChecksigTapscript function
+ * bitcoind commit: a0988140b71485ad12c3c3a4a9573f7c21b1eff8
+ */
+Interpreter.prototype._evalChecksigTapscript = function(bufSig, bufPubkey) {
+  $.checkArgument(this.sigversion == Signature.Version.TAPSCRIPT, 'this.sigversion must by TAPSCRIPT');
+
+  /*
+    *  The following validation sequence is consensus critical. Please note how --
+    *    upgradable public key versions precede other rules;
+    *    the script execution fails when using empty signature with invalid public key;
+    *    the script execution fails when using non-empty invalid signature.
+    */
+
+  // Success signifies if the signature is valid.
+  // Result signifies the result of this funciton, which also takes flags into account.
+  const retVal = {
+    success: bufSig.length > 0,
+    result: false
+  };
+  if (retVal.success) {
+    // Implement the sigops/witnesssize ratio test.
+    // Passing with an upgradable public key version is also counted.
+    $.checkState(this.execdata.validationWeightLeftInit, 'validationWeightLeftInit is false');
+    this.execdata.validationWeightLeft -= Script.VALIDATION_WEIGHT_PER_SIGOP_PASSED;
+    if (this.execdata.validationWeightLeft < 0) {
+      this.errstr = 'SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT';
+      return retVal;
+    }
+  }
+  if (bufPubkey.length === 0) {
+    this.errstr = 'SCRIPT_ERR_PUBKEYTYPE';
+    return retVal;
+  } else if (bufPubkey.length == 32) {
+    if (retVal.success && !this.tx.checkSchnorrSignature(bufSig, bufPubkey, this.nin, this.sigversion, this.execdata)) {
+      this.errstr = 'SCRIPT_ERR_SCHNORR_SIG';
+      return retVal;
+    }
+  } else {
+    /*
+      *  New public key version softforks should be defined before this `else` block.
+      *  Generally, the new code should not do anything but failing the script execution. To avoid
+      *  consensus bugs, it should not modify any existing values (including `success`).
+      */
+    if ((this.flags & Interpreter.SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE) != 0) {
+      this.errstr = 'SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PUBKEYTYPE';
+      return retVal;
+    }
+  }
+
+  // If it reaches here, then true
+  retVal.result = true;
+  return retVal;
+};
+
+/**
+ * Based on bitcoind's EvalChecksig function
+ * bitcoind commit: a0988140b71485ad12c3c3a4a9573f7c21b1eff8
+ * @returns {{ success: Boolean, verified: Boolean }}
+ */
+Interpreter.prototype._evalCheckSig = function(bufSig, bufPubkey) {
+  switch (this.sigversion) {
+    case Signature.Version.BASE:
+    case Signature.Version.WITNESS_V0:
+      // const verified = this._evalChecksigPreTapscript(bufSig, bufPubkey);
+      // return { success: verified, verified }; // This is to keep the same return format as _evalCheckSigTapscript
+      return this._evalChecksigPreTapscript(bufSig, bufPubkey);
+    case Signature.Version.TAPSCRIPT:
+      return this._evalChecksigTapscript(bufSig, bufPubkey);
+    case Signature.Version.TAPROOT:
+      // Key path spending in Taproot has no script, so this is unreachable.
+      throw new Error('Called evalCheckSig with a TAPROOT sigversion. Check your implementation');
+  }
 };
 
 /**
@@ -518,23 +875,23 @@ Interpreter.prototype.checkPubkeyEncoding = function(buf) {
  * bitcoind commit: b5d1b1092998bc95313856d535c632ea5a8f9104
  */
 Interpreter.prototype.evaluate = function() {
-  if (this.script.toBuffer().length > 10000) {
+  // sigversion cannot be TAPROOT here, as it admits no script execution.
+  $.checkArgument(this.sigversion == Signature.Version.BASE || this.sigversion == Signature.Version.WITNESS_V0 || this.sigversion == Signature.Version.TAPSCRIPT, 'invalid sigversion');
+
+  if (
+    (this.sigversion == Signature.Version.BASE || this.sigversion == Signature.Version.WITNESS_V0) &&
+    this.script.toBuffer().length > Interpreter.MAX_SCRIPT_SIZE
+  ) {
     this.errstr = 'SCRIPT_ERR_SCRIPT_SIZE';
     return false;
   }
 
   try {
     while (this.pc < this.script.chunks.length) {
-      var fSuccess = this.step();
+      const fSuccess = this.step();
       if (!fSuccess) {
         return false;
       }
-    }
-
-    // Size limits
-    if (this.stack.length + this.altstack.length > 1000) {
-      this.errstr = 'SCRIPT_ERR_STACK_SIZE';
-      return false;
     }
   } catch (e) {
     this.errstr = 'SCRIPT_ERR_UNKNOWN_ERROR: ' + e;
@@ -567,7 +924,7 @@ Interpreter.prototype.checkLockTime = function(nLockTime) {
   // unless the type of nLockTime being tested is the same as
   // the nLockTime in the transaction.
   if (!(
-    (this.tx.nLockTime <  Interpreter.LOCKTIME_THRESHOLD && nLockTime.lt(Interpreter.LOCKTIME_THRESHOLD_BN)) ||
+    (this.tx.nLockTime < Interpreter.LOCKTIME_THRESHOLD && nLockTime.lt(Interpreter.LOCKTIME_THRESHOLD_BN)) ||
     (this.tx.nLockTime >= Interpreter.LOCKTIME_THRESHOLD && nLockTime.gte(Interpreter.LOCKTIME_THRESHOLD_BN))
   )) {
     return false;
@@ -594,84 +951,135 @@ Interpreter.prototype.checkLockTime = function(nLockTime) {
   }
 
   return true;
-}
+};
 
 
 /**
  * Checks a sequence parameter with the transaction's sequence.
  * @param {BN} nSequence the sequence read from the script
  * @return {boolean} true if the transaction's sequence is less than or equal to
- *                   the transaction's sequence 
+ *                   the transaction's sequence
  */
 Interpreter.prototype.checkSequence = function(nSequence) {
 
-    // Relative lock times are supported by comparing the passed in operand to
-    // the sequence number of the input.
-    var txToSequence = this.tx.inputs[this.nin].sequenceNumber;
+  // Relative lock times are supported by comparing the passed in operand to
+  // the sequence number of the input.
+  const txToSequence = this.tx.inputs[this.nin].sequenceNumber;
 
-    // Fail if the transaction's version number is not set high enough to
-    // trigger BIP 68 rules.
-    if (this.tx.version < 2) {
-        return false;
-    }
-
-    // Sequence numbers with their most significant bit set are not consensus
-    // constrained. Testing that the transaction's sequence number do not have
-    // this bit set prevents using this property to get around a
-    // CHECKSEQUENCEVERIFY check.
-    if (txToSequence & SEQUENCE_LOCKTIME_DISABLE_FLAG) {
-        return false;
-    }
-
-    // Mask off any bits that do not have consensus-enforced meaning before
-    // doing the integer comparisons
-    var nLockTimeMask =
-        Interpreter.SEQUENCE_LOCKTIME_TYPE_FLAG | Interpreter.SEQUENCE_LOCKTIME_MASK;
-    var txToSequenceMasked = new BN(txToSequence & nLockTimeMask);
-    var nSequenceMasked = nSequence.and(nLockTimeMask);
-
-    // There are two kinds of nSequence: lock-by-blockheight and
-    // lock-by-blocktime, distinguished by whether nSequenceMasked <
-    // CTxIn::SEQUENCE_LOCKTIME_TYPE_FLAG.
-    //
-    // We want to compare apples to apples, so fail the script unless the type
-    // of nSequenceMasked being tested is the same as the nSequenceMasked in the
-    // transaction.
-    var SEQUENCE_LOCKTIME_TYPE_FLAG_BN = new BN(Interpreter.SEQUENCE_LOCKTIME_TYPE_FLAG);
-    
-    if (!((txToSequenceMasked.lt(SEQUENCE_LOCKTIME_TYPE_FLAG_BN)  &&
-           nSequenceMasked.lt(SEQUENCE_LOCKTIME_TYPE_FLAG_BN)) ||
-          (txToSequenceMasked.gte(SEQUENCE_LOCKTIME_TYPE_FLAG_BN) &&
-           nSequenceMasked.gte(SEQUENCE_LOCKTIME_TYPE_FLAG_BN)))) {
-        return false;
-    }
-
-    // Now that we know we're comparing apples-to-apples, the comparison is a
-    // simple numeric one.
-    if (nSequenceMasked.gt(txToSequenceMasked)) {
-        return false;
-    }
-    return true;
+  // Fail if the transaction's version number is not set high enough to
+  // trigger BIP 68 rules.
+  if (this.tx.version < 2) {
+    return false;
   }
 
-/** 
+  // Sequence numbers with their most significant bit set are not consensus
+  // constrained. Testing that the transaction's sequence number do not have
+  // this bit set prevents using this property to get around a
+  // CHECKSEQUENCEVERIFY check.
+  if (txToSequence & Interpreter.SEQUENCE_LOCKTIME_DISABLE_FLAG) {
+    return false;
+  }
+
+  // Mask off any bits that do not have consensus-enforced meaning before
+  // doing the integer comparisons
+  const nLockTimeMask =
+    Interpreter.SEQUENCE_LOCKTIME_TYPE_FLAG | Interpreter.SEQUENCE_LOCKTIME_MASK;
+  const txToSequenceMasked = new BN(txToSequence & nLockTimeMask);
+  const nSequenceMasked = nSequence.and(new BN(nLockTimeMask));
+
+  // There are two kinds of nSequence: lock-by-blockheight and
+  // lock-by-blocktime, distinguished by whether nSequenceMasked <
+  // CTxIn::SEQUENCE_LOCKTIME_TYPE_FLAG.
+  //
+  // We want to compare apples to apples, so fail the script unless the type
+  // of nSequenceMasked being tested is the same as the nSequenceMasked in the
+  // transaction.
+  const SEQUENCE_LOCKTIME_TYPE_FLAG_BN = new BN(Interpreter.SEQUENCE_LOCKTIME_TYPE_FLAG);
+
+  if (!((txToSequenceMasked.lt(SEQUENCE_LOCKTIME_TYPE_FLAG_BN) &&
+          nSequenceMasked.lt(SEQUENCE_LOCKTIME_TYPE_FLAG_BN)) ||
+        (txToSequenceMasked.gte(SEQUENCE_LOCKTIME_TYPE_FLAG_BN) &&
+          nSequenceMasked.gte(SEQUENCE_LOCKTIME_TYPE_FLAG_BN)))) {
+    return false;
+  }
+
+  // Now that we know we're comparing apples-to-apples, the comparison is a
+  // simple numeric one.
+  return nSequenceMasked.lte(txToSequenceMasked);
+};
+
+
+Interpreter.computeTapleafHash = function(leafVersion, scriptBuf) {
+  const tagWriter = TaggedHash.TAPLEAF;
+  tagWriter.writeUInt8(leafVersion);
+  tagWriter.writeVarintNum(scriptBuf.length);
+  tagWriter.write(scriptBuf);
+  return tagWriter.finalize();
+};
+
+
+Interpreter.computeTaprootMerkleRoot = function(control, tapleafHash) {
+  const pathLen = (control.length - Interpreter.TAPROOT_CONTROL_BASE_SIZE) / Interpreter.TAPROOT_CONTROL_NODE_SIZE;
+  let k = tapleafHash;
+  for (let i = 0; i < pathLen; ++i) {
+    const tagWriter = TaggedHash.TAPBRANCH;
+    const start = Interpreter.TAPROOT_CONTROL_BASE_SIZE + Interpreter.TAPROOT_CONTROL_NODE_SIZE * i;
+    const node = control.slice(start, start + Interpreter.TAPROOT_CONTROL_NODE_SIZE);
+    if (Buffer.compare(k, node) === -1) {
+      tagWriter.write(k);
+      tagWriter.write(node);
+    } else {
+      tagWriter.write(node);
+      tagWriter.write(k);
+    }
+    k = tagWriter.finalize();
+  }
+  return k;
+};
+
+
+Interpreter.verifyTaprootCommitment = function(control, program, tapleafHash) {
+  $.checkArgument(control.length >= Interpreter.TAPROOT_CONTROL_BASE_SIZE, 'control too short');
+  $.checkArgument(program.length >= 32, 'program is too short');
+
+  try {
+    // ! The internal pubkey (x-only, so no Y coordinate parity).
+    const p = PublicKey.fromX(false, BN.fromBuffer(control.slice(1, Interpreter.TAPROOT_CONTROL_BASE_SIZE)));
+    // ! The output pubkey (taken from the scriptPubKey).
+    const q = PublicKey.fromX(false, BN.fromBuffer(program));
+    // Compute the Merkle root from the leaf and the provided path.
+    const merkleRoot = Interpreter.computeTaprootMerkleRoot(control, tapleafHash);
+    // Verify that the output pubkey matches the tweaked internal pubkey, after correcting for parity.
+    return q.checkTapTweak(p, merkleRoot, control);
+  } catch {
+    return false;
+  }
+};
+
+
+/**
  * Based on the inner loop of bitcoind's EvalScript function
  * bitcoind commit: b5d1b1092998bc95313856d535c632ea5a8f9104
  */
 Interpreter.prototype.step = function() {
-  var fRequireMinimal = (this.flags & Interpreter.SCRIPT_VERIFY_MINIMALDATA) !== 0;
+  const fRequireMinimal = (this.flags & Interpreter.SCRIPT_VERIFY_MINIMALDATA) !== 0;
 
-  //bool fExec = !count(vfExec.begin(), vfExec.end(), false);
-  var fExec = (this.vfExec.indexOf(false) === -1);
-  var buf, buf1, buf2, spliced, n, x1, x2, bn, bn1, bn2, bufSig, bufPubkey, subscript;
-  var sig, pubkey;
-  var fValue, fSuccess;
+  // bool fExec = !count(vfExec.begin(), vfExec.end(), false);
+  const fExec = (this.vfExec.indexOf(false) === -1);
+  let buf, buf1, buf2, spliced, n, x1, x2, bn, bn1, bn2, bufSig, bufPubkey, subscript;
+  let sig, pubkey;
+  let fValue, fSuccess;
+  this.execdata = this.execdata || {};
+  if (!this.execdata.codeseparatorPosInit) {
+    this.execdata.codeseparatorPos = new BN(0xFFFFFFFF);
+    this.execdata.codeseparatorPosInit = true;
+  }
 
   // Read instruction
-  var chunk = this.script.chunks[this.pc];
+  const chunk = this.script.chunks[this.pc];
   this.pc++;
-  var opcodenum = chunk.opcodenum;
-  if (_.isUndefined(opcodenum)) {
+  const opcodenum = chunk.opcodenum;
+  if (opcodenum == null) {
     this.errstr = 'SCRIPT_ERR_UNDEFINED_OPCODE';
     return false;
   }
@@ -680,10 +1088,12 @@ Interpreter.prototype.step = function() {
     return false;
   }
 
-  // Note how Opcode.OP_RESERVED does not count towards the opcode limit.
-  if (opcodenum > Opcode.OP_16 && ++(this.nOpCount) > 201) {
-    this.errstr = 'SCRIPT_ERR_OP_COUNT';
-    return false;
+  if (this.sigversion === Signature.Version.BASE || this.sigversion === Signature.Version.WITNESS_V0) {
+    // Note how Opcode.OP_RESERVED does not count towards the opcode limit.
+    if (opcodenum > Opcode.OP_16 && ++(this.nOpCount) > 201) {
+      this.errstr = 'SCRIPT_ERR_OP_COUNT';
+      return false;
+    }
   }
 
 
@@ -703,6 +1113,12 @@ Interpreter.prototype.step = function() {
     opcodenum === Opcode.OP_LSHIFT ||
     opcodenum === Opcode.OP_RSHIFT) {
     this.errstr = 'SCRIPT_ERR_DISABLED_OPCODE';
+    return false;
+  }
+
+  // With SCRIPT_VERIFY_CONST_SCRIPTCODE, OP_CODESEPARATOR in non-segwit script is rejected even in an unexecuted branch
+  if (opcodenum == Opcode.OP_CODESEPARATOR && this.sigversion === Signature.Version.BASE && (this.flags & Interpreter.SCRIPT_VERIFY_CONST_SCRIPTCODE)) {
+    this.errstr = 'SCRIPT_ERR_OP_CODESEPARATOR';
     return false;
   }
 
@@ -787,7 +1203,7 @@ Interpreter.prototype.step = function() {
         // Thus as a special case we tell CScriptNum to accept up
         // to 5-byte bignums, which are good until 2**39-1, well
         // beyond the 2**32-1 limit of the nLockTime field itself.
-        var nLockTime = BN.fromScriptNumBuffer(this.stack[this.stack.length - 1], fRequireMinimal, 5);
+        const nLockTime = BN.fromScriptNumBuffer(this.stack[this.stack.length - 1], fRequireMinimal, 5);
 
         // In the rare event that the argument may be < 0 due to
         // some arithmetic being done first, you can always use
@@ -826,7 +1242,7 @@ Interpreter.prototype.step = function() {
         // integer field. See the comment in CHECKLOCKTIMEVERIFY
         // regarding 5-byte numeric operands.
 
-        var nSequence = BN.fromScriptNumBuffer(this.stack[this.stack.length - 1], fRequireMinimal, 5);
+        const nSequence = BN.fromScriptNumBuffer(this.stack[this.stack.length - 1], fRequireMinimal, 5);
 
 
         // In the rare event that the argument may be < 0 due to
@@ -884,7 +1300,17 @@ Interpreter.prototype.step = function() {
 
             buf = this.stack[this.stack.length - 1];
 
-            if (this.flags & Interpreter.SCRIPT_VERIFY_MINIMALIF) {
+            // Tapscript requires minimal IF/NOTIF inputs as a consensus rule.
+            if (this.sigversion === Signature.Version.TAPSCRIPT) {
+              // The input argument to the OP_IF and OP_NOTIF opcodes must be either
+              // exactly 0 (the empty vector) or exactly 1 (the one-byte vector with value 1).
+              if (buf.length > 1 || (buf.length === 1 && buf[0] !== 1)) {
+                this.errstr = 'SCRIPT_ERR_TAPSCRIPT_MINIMALIF';
+                return false;
+              }
+            }
+            // Under witness v0 rules it is only a policy rule, enabled through SCRIPT_VERIFY_MINIMALIF.
+            if (this.sigversion === Signature.Version.WITNESS_V0 && (this.flags & Interpreter.SCRIPT_VERIFY_MINIMALIF)) {
               buf = this.stack[this.stack.length - 1];
               if (buf.length > 1) {
                 this.errstr = 'SCRIPT_ERR_MINIMALIF';
@@ -945,16 +1371,14 @@ Interpreter.prototype.step = function() {
         break;
 
       case Opcode.OP_RETURN:
-        {
-          this.errstr = 'SCRIPT_ERR_OP_RETURN';
-          return false;
-        }
-        break;
+      {
+        this.errstr = 'SCRIPT_ERR_OP_RETURN';
+        return false;
+      }
 
-
-        //
-        // Stack ops
-        //
+      //
+      // Stack ops
+      //
       case Opcode.OP_TOALTSTACK:
         {
           if (this.stack.length < 1) {
@@ -1010,7 +1434,7 @@ Interpreter.prototype.step = function() {
           }
           buf1 = this.stack[this.stack.length - 3];
           buf2 = this.stack[this.stack.length - 2];
-          var buf3 = this.stack[this.stack.length - 1];
+          const buf3 = this.stack[this.stack.length - 1];
           this.stack.push(buf1);
           this.stack.push(buf2);
           this.stack.push(buf3);
@@ -1160,7 +1584,7 @@ Interpreter.prototype.step = function() {
           }
           x1 = this.stack[this.stack.length - 3];
           x2 = this.stack[this.stack.length - 2];
-          var x3 = this.stack[this.stack.length - 1];
+          const x3 = this.stack[this.stack.length - 1];
           this.stack[this.stack.length - 3] = x2;
           this.stack[this.stack.length - 2] = x3;
           this.stack[this.stack.length - 1] = x1;
@@ -1211,7 +1635,7 @@ Interpreter.prototype.step = function() {
         //
       case Opcode.OP_EQUAL:
       case Opcode.OP_EQUALVERIFY:
-        //case Opcode.OP_NOTEQUAL: // use Opcode.OP_NUMNOTEQUAL
+        // case Opcode.OP_NOTEQUAL: // use Opcode.OP_NUMNOTEQUAL
         {
           // (x1 x2 - bool)
           if (this.stack.length < 2) {
@@ -1220,7 +1644,7 @@ Interpreter.prototype.step = function() {
           }
           buf1 = this.stack[this.stack.length - 2];
           buf2 = this.stack[this.stack.length - 1];
-          var fEqual = buf1.toString('hex') === buf2.toString('hex');
+          const fEqual = buf1.toString('hex') === buf2.toString('hex');
           this.stack.pop();
           this.stack.pop();
           this.stack.push(fEqual ? Interpreter.true : Interpreter.false);
@@ -1274,7 +1698,7 @@ Interpreter.prototype.step = function() {
             case Opcode.OP_0NOTEQUAL:
               bn = new BN((bn.cmp(BN.Zero) !== 0) + 0);
               break;
-              //default:      assert(!'invalid opcode'); break; // TODO: does this ever occur?
+              // default:      assert(!'invalid opcode'); break; // TODO: does this ever occur?
           }
           this.stack.pop();
           this.stack.push(bn.toScriptNumBuffer());
@@ -1382,8 +1806,8 @@ Interpreter.prototype.step = function() {
           }
           bn1 = BN.fromScriptNumBuffer(this.stack[this.stack.length - 3], fRequireMinimal);
           bn2 = BN.fromScriptNumBuffer(this.stack[this.stack.length - 2], fRequireMinimal);
-          var bn3 = BN.fromScriptNumBuffer(this.stack[this.stack.length - 1], fRequireMinimal);
-          //bool fValue = (bn2 <= bn1 && bn1 < bn3);
+          const bn3 = BN.fromScriptNumBuffer(this.stack[this.stack.length - 1], fRequireMinimal);
+          // bool fValue = (bn2 <= bn1 && bn1 < bn3);
           fValue = (bn2.cmp(bn1) <= 0) && (bn1.cmp(bn3) < 0);
           this.stack.pop();
           this.stack.pop();
@@ -1408,9 +1832,9 @@ Interpreter.prototype.step = function() {
             return false;
           }
           buf = this.stack[this.stack.length - 1];
-          //valtype vchHash((opcode == Opcode.OP_RIPEMD160 ||
+          // valtype vchHash((opcode == Opcode.OP_RIPEMD160 ||
           //                 opcode == Opcode.OP_SHA1 || opcode == Opcode.OP_HASH160) ? 20 : 32);
-          var bufHash;
+          let bufHash;
           if (opcodenum === Opcode.OP_RIPEMD160) {
             bufHash = Hash.ripemd160(buf);
           } else if (opcodenum === Opcode.OP_SHA1) {
@@ -1431,6 +1855,7 @@ Interpreter.prototype.step = function() {
         {
           // Hash starts after the code separator
           this.pbegincodehash = this.pc;
+          this.execdata.codeseparatorPos = this.pc - 1;
         }
         break;
 
@@ -1445,32 +1870,9 @@ Interpreter.prototype.step = function() {
 
           bufSig = this.stack[this.stack.length - 2];
           bufPubkey = this.stack[this.stack.length - 1];
-          if (!this.checkSignatureEncoding(bufSig) || !this.checkPubkeyEncoding(bufPubkey)) {
-            return false;
-          }
 
-          // Subset of script starting at the most recent codeseparator
-          // CScript scriptCode(pbegincodehash, pend);
-          subscript = new Script().set({
-            chunks: this.script.chunks.slice(this.pbegincodehash)
-          });
-
-          // Drop the signature, since there's no way for a signature to sign itself
-          var tmpScript = new Script().add(bufSig);
-          subscript.findAndDelete(tmpScript);
-
-          try {
-            sig = Signature.fromTxFormat(bufSig);
-            pubkey = PublicKey.fromBuffer(bufPubkey, false);
-            fSuccess = this.tx.verifySignature(sig, pubkey, this.nin, subscript, this.sigversion, this.satoshis);
-          } catch (e) {
-            //invalid sig or pubkey
-            fSuccess = false;
-          }
-
-          if (!fSuccess && (this.flags & Interpreter.SCRIPT_VERIFY_NULLFAIL) &&
-            bufSig.length) {
-            this.errstr = 'SCRIPT_ERR_NULLFAIL';
+          const { success: fSuccess, result } = this._evalCheckSig(bufSig, bufPubkey);
+          if (!result) {
             return false;
           }
 
@@ -1489,19 +1891,49 @@ Interpreter.prototype.step = function() {
           }
         }
         break;
+      case Opcode.OP_CHECKSIGADD:
+        {
+          // OP_CHECKSIGADD is only available in Tapscript
+          if (this.sigversion == Signature.Version.BASE || this.sigversion == Signature.Version.WITNESS_V0) {
+            this.errstr = 'SCRIPT_ERR_BAD_OPCODE';
+            return false;
+          }
 
+          // (sig num pubkey -- num)
+          if (this.stack.length < 3) {
+            this.errstr = 'SCRIPT_ERR_INVALID_STACK_OPERATION';
+            return false;
+          }
+
+          const sig = this.stack[this.stack.length - 3];
+          let num = this.stack[this.stack.length - 2];
+          const pubkey = this.stack[this.stack.length - 1];
+
+          num = BN.fromScriptNumBuffer(num, fRequireMinimal);
+
+          const { success, result } = this._evalCheckSig(sig, pubkey);
+          if (!result) {
+            return false;
+          }
+
+          this.stack.pop();
+          this.stack.pop();
+          this.stack.pop();
+          this.stack.push(num.addn(success ? 1 : 0).toScriptNumBuffer());
+        }
+        break;
       case Opcode.OP_CHECKMULTISIG:
       case Opcode.OP_CHECKMULTISIGVERIFY:
         {
           // ([sig ...] num_of_signatures [pubkey ...] num_of_pubkeys -- bool)
 
-          var i = 1;
+          let i = 1;
           if (this.stack.length < i) {
             this.errstr = 'SCRIPT_ERR_INVALID_STACK_OPERATION';
             return false;
           }
 
-          var nKeysCount = BN.fromScriptNumBuffer(this.stack[this.stack.length - i], fRequireMinimal).toNumber();
+          let nKeysCount = BN.fromScriptNumBuffer(this.stack[this.stack.length - i], fRequireMinimal).toNumber();
           if (nKeysCount < 0 || nKeysCount > 20) {
             this.errstr = 'SCRIPT_ERR_PUBKEY_COUNT';
             return false;
@@ -1512,27 +1944,27 @@ Interpreter.prototype.step = function() {
             return false;
           }
           // int ikey = ++i;
-          var ikey = ++i;
+          let ikey = ++i;
           i += nKeysCount;
 
           // ikey2 is the position of last non-signature item in
           // the stack. Top stack item = 1. With
           // SCRIPT_VERIFY_NULLFAIL, this is used for cleanup if
           // operation fails.
-          var ikey2 = nKeysCount + 2;
+          let ikey2 = nKeysCount + 2;
 
           if (this.stack.length < i) {
             this.errstr = 'SCRIPT_ERR_INVALID_STACK_OPERATION';
             return false;
           }
 
-          var nSigsCount = BN.fromScriptNumBuffer(this.stack[this.stack.length - i], fRequireMinimal).toNumber();
+          let nSigsCount = BN.fromScriptNumBuffer(this.stack[this.stack.length - i], fRequireMinimal).toNumber();
           if (nSigsCount < 0 || nSigsCount > nKeysCount) {
             this.errstr = 'SCRIPT_ERR_SIG_COUNT';
             return false;
           }
           // int isig = ++i;
-          var isig = ++i;
+          let isig = ++i;
           i += nSigsCount;
           if (this.stack.length < i) {
             this.errstr = 'SCRIPT_ERR_INVALID_STACK_OPERATION';
@@ -1545,7 +1977,7 @@ Interpreter.prototype.step = function() {
           });
 
           // Drop the signatures, since there's no way for a signature to sign itself
-          for (var k = 0; k < nSigsCount; k++) {
+          for (let k = 0; k < nSigsCount; k++) {
             bufSig = this.stack[this.stack.length - isig - k];
             subscript.findAndDelete(new Script().add(bufSig));
           }
@@ -1561,13 +1993,13 @@ Interpreter.prototype.step = function() {
               return false;
             }
 
-            var fOk;
+            let fOk;
             try {
               sig = Signature.fromTxFormat(bufSig);
               pubkey = PublicKey.fromBuffer(bufPubkey, false);
-              fOk = this.tx.verifySignature(sig, pubkey, this.nin, subscript, this.sigversion, this.satoshis);
-            } catch (e) {
-              //invalid sig or pubkey
+              fOk = this.tx.verifySignature(sig, pubkey, this.nin, subscript, this.sigversion, this.satoshis, this.execdata);
+            } catch {
+              // invalid sig or pubkey
               fOk = false;
             }
 
@@ -1637,6 +2069,11 @@ Interpreter.prototype.step = function() {
     }
   }
 
+  // Size limits
+  if (this.stack.length + this.altstack.length > Interpreter.MAX_STACK_SIZE) {
+    this.errstr = 'SCRIPT_ERR_STACK_SIZE';
+    return false;
+  }
+
   return true;
 };
-

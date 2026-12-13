@@ -1,60 +1,45 @@
-import { valueOrDefault } from '../utils/check';
-import { CoinStorage } from './coin';
-import { TransactionStorage } from './transaction';
-import { TransformOptions } from '../types/TransformOptions';
 import { LoggifyClass } from '../decorators/Loggify';
-import { Bitcoin } from '../types/namespaces/Bitcoin';
-import { BaseModel, MongoBound } from './base';
 import logger from '../logger';
+import { StorageService } from '../services/storage';
 import { IBlock } from '../types/Block';
 import { SpentHeightIndicators } from '../types/Coin';
+import { TransformOptions } from '../types/TransformOptions';
+import { BitcoinBlockType, BitcoinHeaderObj } from '../types/namespaces/Bitcoin';
+import { MongoBound } from './base';
+import { BaseBlock } from './baseBlock';
+import { CoinStorage } from './coin';
 import { EventStorage } from './events';
-import config from '../config';
-import { StorageService } from '../services/storage';
+import { TransactionStorage } from './transaction';
 
-export { IBlock };
+export type IBtcBlock = IBlock & {
+  version: number;
+  merkleRoot: string;
+  bits: number;
+  nonce: number;
+  feeData?: FeeData;
+};
+
+interface FeeData {
+  mean: number;
+  median: number;
+  mode: number;
+  feeTotal: number;
+}
 
 @LoggifyClass
-export class BlockModel extends BaseModel<IBlock> {
+export class BitcoinBlock extends BaseBlock<IBtcBlock> {
   constructor(storage?: StorageService) {
-    super('blocks', storage);
-  }
-
-  chainTips: Mapping<Mapping<IBlock>> = {};
-
-  allowedPaging = [
-    {
-      key: 'height' as 'height',
-      type: 'number' as 'number'
-    }
-  ];
-
-  async onConnect() {
-    this.collection.createIndex({ hash: 1 }, { background: true });
-    this.collection.createIndex({ chain: 1, network: 1, processed: 1, height: -1 }, { background: true });
-    this.collection.createIndex({ chain: 1, network: 1, timeNormalized: 1 }, { background: true });
-    this.collection.createIndex({ previousBlockHash: 1 }, { background: true });
-    this.wireup();
-  }
-
-  async wireup() {
-    for (let chain of Object.keys(config.chains)) {
-      for (let network of Object.keys(config.chains[chain])) {
-        const tip = await this.getLocalTip({ chain, network });
-        if (tip) {
-          this.chainTips[chain] = { [network]: tip };
-        }
-      }
-    }
+    super(storage);
   }
 
   async addBlock(params: {
-    block: Bitcoin.Block;
+    block: BitcoinBlockType;
     parentChain?: string;
     forkHeight?: number;
     initialSyncComplete: boolean;
     chain: string;
     network: string;
+    initialHeight?: number;
   }) {
     const { block, chain, network } = params;
     const header = block.header.toObject();
@@ -68,12 +53,13 @@ export class BlockModel extends BaseModel<IBlock> {
   }
 
   async processBlock(params: {
-    block: Bitcoin.Block;
+    block: BitcoinBlockType;
     parentChain?: string;
     forkHeight?: number;
     initialSyncComplete: boolean;
     chain: string;
     network: string;
+    initialHeight?: number;
   }) {
     const { chain, network, block, parentChain, forkHeight, initialSyncComplete } = params;
     const blockOp = await this.getBlockOp(params);
@@ -88,7 +74,7 @@ export class BlockModel extends BaseModel<IBlock> {
         { chain, network, hash: previousBlock.hash },
         { $set: { nextBlockHash: convertedBlock.hash } }
       );
-      logger.debug('Updating previous block.nextBlockHash ', convertedBlock.hash);
+      logger.debug('Updating previous block.nextBlockHash %o', convertedBlock.hash);
     }
 
     await TransactionStorage.batchImport({
@@ -96,7 +82,7 @@ export class BlockModel extends BaseModel<IBlock> {
       blockHash: convertedBlock.hash,
       blockTime: new Date(time),
       blockTimeNormalized: new Date(timeNormalized),
-      height: height,
+      height,
       chain,
       network,
       parentChain,
@@ -108,11 +94,12 @@ export class BlockModel extends BaseModel<IBlock> {
       EventStorage.signalBlock(convertedBlock);
     }
 
-    await this.collection.updateOne({ hash: convertedBlock.hash, chain, network }, { $set: { processed: true } });
-    this.updateCachedChainTip({ block: convertedBlock, chain, network });
+    const feeData = await this.getBlockFee({ chain, network, blockId: block.hash });
+
+    await this.collection.updateOne({ hash: convertedBlock.hash, chain, network }, { $set: { processed: true, feeData } });
   }
 
-  async getBlockOp(params: { block: Bitcoin.Block; chain: string; network: string }) {
+  async getBlockOp(params: { block: BitcoinBlockType; chain: string; network: string; initialHeight?: number }) {
     const { block, chain, network } = params;
     const header = block.header.toObject();
     const blockTime = header.time * 1000;
@@ -120,7 +107,7 @@ export class BlockModel extends BaseModel<IBlock> {
     const previousBlock = await this.collection.findOne({ hash: header.prevHash, chain, network });
 
     const blockTimeNormalized = (() => {
-      const prevTime = previousBlock ? previousBlock.timeNormalized : null;
+      const prevTime = previousBlock ? new Date(previousBlock.timeNormalized) : null;
       if (prevTime && blockTime <= prevTime.getTime()) {
         return prevTime.getTime() + 1;
       } else {
@@ -128,10 +115,10 @@ export class BlockModel extends BaseModel<IBlock> {
       }
     })();
 
-    const height = (previousBlock && previousBlock.height + 1) || 1;
-    logger.debug('Setting blockheight', height);
+    const height = previousBlock?.height! + 1 || params.initialHeight || 0;
+    logger.debug('Setting blockheight: ' + height);
 
-    const convertedBlock: IBlock = {
+    const convertedBlock: IBtcBlock = {
       chain,
       network,
       hash: block.hash,
@@ -164,26 +151,7 @@ export class BlockModel extends BaseModel<IBlock> {
     };
   }
 
-  updateCachedChainTip(params: { block: IBlock; chain: string; network: string }) {
-    const { chain, network, block } = params;
-    this.chainTips[chain] = valueOrDefault(this.chainTips[chain], {});
-    this.chainTips[chain][network] = valueOrDefault(this.chainTips[chain][network], block);
-    if (this.chainTips[chain][network].height < block.height) {
-      this.chainTips[chain][network] = block;
-    }
-  }
-
-  getPoolInfo(coinbase: string) {
-    //TODO need to make this actually parse the coinbase input and map to miner strings
-    // also should go somewhere else
-    return coinbase;
-  }
-
-  getLocalTip({ chain, network }) {
-    return this.collection.findOne({ chain, network, processed: true }, { sort: { height: -1 } });
-  }
-
-  async handleReorg(params: { header?: Bitcoin.Block.HeaderObj; chain: string; network: string }): Promise<boolean> {
+  async handleReorg(params: { header?: BitcoinHeaderObj; chain: string; network: string }): Promise<boolean> {
     const { header, chain, network } = params;
     let localTip = await this.getLocalTip(params);
     if (header && localTip && localTip.hash === header.prevHash) {
@@ -196,12 +164,10 @@ export class BlockModel extends BaseModel<IBlock> {
       const prevBlock = await this.collection.findOne({ chain, network, hash: header.prevHash });
       if (prevBlock) {
         localTip = prevBlock;
-        this.updateCachedChainTip({chain, network, block: prevBlock})
       } else {
-        delete this.chainTips[chain][network];
-        logger.error(`Previous block isn't in the DB need to roll back until we have a block in common`);
+        logger.error("Previous block isn't in the DB need to roll back until we have a block in common");
       }
-      logger.info(`Resetting tip to ${localTip.height - 1}`, { chain, network });
+      logger.info(`Resetting tip to ${localTip.height - 1}, %o`, { chain, network });
     }
     const reorgOps = [
       this.collection.deleteMany({ chain, network, height: { $gte: localTip.height } }),
@@ -212,16 +178,15 @@ export class BlockModel extends BaseModel<IBlock> {
 
     await CoinStorage.collection.updateMany(
       { chain, network, spentHeight: { $gte: localTip.height } },
-      { $set: { spentTxid: null, spentHeight: SpentHeightIndicators.unspent } }
+      { $set: { spentTxid: null as any, spentHeight: SpentHeightIndicators.unspent } }
     );
 
-    logger.debug('Removed data from above blockHeight: ', localTip.height);
+    logger.debug('Removed data from above blockHeight: %o', localTip.height);
     return true;
   }
 
-  _apiTransform(block: Partial<MongoBound<IBlock>>, options?: TransformOptions): any {
+  _apiTransform(block: Partial<MongoBound<IBtcBlock>>, options?: TransformOptions): any {
     const transform = {
-      _id: block._id,
       chain: block.chain,
       network: block.network,
       hash: block.hash,
@@ -245,16 +210,56 @@ export class BlockModel extends BaseModel<IBlock> {
       /*
        *isMainChain: block.mainChain,
        */
-      transactionCount: block.transactionCount
+      transactionCount: block.transactionCount,
       /*
        *minedBy: BlockModel.getPoolInfo(block.minedBy)
        */
+      feeData: block.feeData
     };
     if (options && options.object) {
       return transform;
     }
     return JSON.stringify(transform);
   }
+
+  async getBlockFee(params: {
+    chain: string;
+    network: string;
+    blockId: string;
+  }) : Promise<FeeData> {
+    const { chain, network, blockId } = params;
+    const transactions = blockId.length >= 64 
+      ? await TransactionStorage.collection.find({ chain, network, blockHash: blockId }).toArray()
+      : await TransactionStorage.collection.find({ chain, network, blockHeight: parseInt(blockId, 10) }).toArray();
+    if (transactions.length <= 1)
+      return { feeTotal: 0, mean: 0, median: 0, mode: 0 };
+
+    let feeRateSum = 0;
+    let feeTotal = 0;
+    const feeRates: number[] = [];
+    const freq = {};
+    let mode = 0, maxCount = 0;
+    for (const tx of transactions) {
+      if (tx.coinbase) continue; // skip coinbase transaction
+      const rate = tx.fee && tx.size ? tx.fee / tx.size : 0; // does not add fee rate 0 or divide by zero
+      feeRates.push(rate);
+      feeRateSum += rate;
+      feeTotal += tx.fee || 0;
+      
+      freq[rate] = (freq[rate] || 0) + 1;
+      if (freq[rate] > maxCount) {
+        mode = rate;
+        maxCount = freq[rate];
+      }
+    }
+    const mean = feeRateSum / feeRates.length;
+    feeRates.sort((a, b) => a - b);
+    const median = feeRates.length % 2 === 1
+      ? feeRates[Math.floor(feeRates.length / 2)]
+      : (feeRates[feeRates.length / 2 - 1] + feeRates[feeRates.length / 2]) / 2;
+
+    return { feeTotal, mean, median, mode };
+  }
 }
 
-export let BlockStorage = new BlockModel();
+export const BitcoinBlockStorage = new BitcoinBlock();

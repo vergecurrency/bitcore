@@ -5,6 +5,16 @@
         "wallets": {
           "allowCreationBeforeCompleteSync": true
         }
+      },
+      "socket": {
+        "bwsKeys": [
+          "036df8264584a6398718e88a5bf4dc816c52e5037303934d555dba0ccaa65fbe3f"
+        ]
+      }
+    },
+    "externalProviders": {
+      "alchemy": {
+        "apiKey": "YOUR_ALCHEMY_API_KEY"
       }
     },
     "chains": {
@@ -13,16 +23,178 @@
           "chainSource": "p2p",
           "trustedPeers": [
             {
-              "host": "bitcoin",
+              "host": "localhost",
               "port": 8332
             }
           ],
           "rpc": {
-            "host": "bitcoin",
+            "host": "localhost",
             "port": 8333,
             "username": "bitcorenodetest",
             "password": "local321"
           }
+        }
+      },
+      "BCH": {
+        "regtest": {
+          "chainSource": "p2p",
+          "trustedPeers": [
+            {
+              "host": "localhost",
+              "port": 8332
+            }
+          ],
+          "rpc": {
+            "host": "localhost",
+            "port": 8333,
+            "username": "bitcorenodetest",
+            "password": "local321"
+          }
+        }
+      },
+      "ETH": {
+        "regtest": {
+          "chainSource": "p2p",
+          "trustedPeers": [
+            {
+              "host": "localhost",
+              "port": 40404
+            }
+          ],
+          "providers": [
+            {
+              "host": "localhost",
+              "protocol": "ws",
+              "port": 9546
+            }
+          ],
+          "threads": 0
+        },
+        "sepolia": {
+          "chainSource": "external",
+          "trustedPeers": [],
+          "providers": [
+            {
+              "host": "ethereum-sepolia.publicnode.com",
+              "protocol": "https",
+              "port": "",
+              "dataType": "combined"
+            }
+          ],
+          "threads": 0
+        }
+      },
+      "MATIC": {
+        "regtest": {
+          "chainSource": "p2p",
+          "trustedPeers": [
+            {
+              "host": "localhost",
+              "port": 40404
+            }
+          ],
+          "providers": [
+            {
+              "host": "localhost",
+              "protocol": "ws",
+              "port": 9546
+            }
+          ],
+          "threads": 0
+        }
+      },
+      "ARC": {
+        "testnet": {
+          "chainSource": "external",
+          "module": "./multiProvider",
+          "trustedPeers": [],
+          "providers": [
+            {
+              "host": "rpc.testnet.arc.io",
+              "protocol": "https",
+              "port": "",
+              "dataType": "combined"
+            }
+          ],
+          "indexedProviderRouting": [
+            {
+              "name": "alchemy",
+              "priority": 0
+            }
+          ],
+          "threads": 0
+        }
+      },
+      "BASE": {
+        "sepolia": {
+          "chainSource": "external",
+          "module": "./moralis",
+          "needsL1Fee": true,
+          "trustedPeers": [
+            {
+              "host": "localhost",
+              "port": "30012/ws"
+            }
+          ],
+          "providers": [
+            {
+              "host": "sepolia.base.org",
+              "protocol": "https",
+              "port": "",
+              "dataType": "combined"
+            }
+          ],
+          "indexedProviderRouting": [
+            {
+              "name": "alchemy",
+              "priority": 0
+            }
+          ]
+        }
+      },
+      "XRP": {
+        "testnet": {
+          "chainSource": "rpc",
+          "provider": {
+            "host": "localhost",
+            "protocol": "ws",
+            "port": 6996,
+            "dataHost": "localhost"
+          }
+        }
+      }, 
+      "SOL": {
+        "regtest": {
+          "chainSource": "external",
+          "provider": {
+            "host": "127.0.0.1",
+            "protocol": "http",
+            "port": "8899",
+            "dataHost": "127.0.0.1",
+            "wsPort": "8900"
+          }
+        },
+        "devnet": {
+          "chainSource": "external",
+          "provider": {
+            "host": "api.devnet.solana.com",
+            "protocol": "https",
+            "port": ""
+          }
+        }
+      }
+    },
+    "aliasMapping": {
+      "chains": {
+        "BTC": "BTC"
+      },
+      "networks": {
+        "BTC": {
+          "testnet3": "testnet",
+          "testnet4": "testnet"
+        },
+        "BASE": {
+          "testnet": "sepolia"
         }
       }
     }

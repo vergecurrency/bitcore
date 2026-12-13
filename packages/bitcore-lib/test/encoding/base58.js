@@ -6,7 +6,7 @@ var buffer = require('buffer');
 var Base58 = bitcore.encoding.Base58;
 
 describe('Base58', function() {
-  var buf = new buffer.Buffer([0, 1, 2, 3, 253, 254, 255]);
+  var buf = Buffer.from([0, 1, 2, 3, 253, 254, 255]);
   var enc = '1W7N4RuG';
 
   it('should make an instance with "new"', function() {
@@ -21,12 +21,33 @@ describe('Base58', function() {
   });
   it('validates characters from buffer', function() {
     Base58.validCharacters(
-      new buffer.Buffer('123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz')
+      Buffer.from('123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz')
     ).should.equal(true);
   });
 
   it('some characters are invalid (no false positives)', function() {
     Base58.validCharacters('!@#%^$&*()\\').should.equal(false);
+  });
+
+  it('validates array elements and object values', function() {
+    Base58.validCharacters(['1', 'A']).should.equal(true);
+    Base58.validCharacters(['0']).should.equal(false);
+    Base58.validCharacters({ first: '1', second: 'A' }).should.equal(true);
+    Base58.validCharacters({ char: '0' }).should.equal(false);
+  });
+
+  it('validates array-like inputs by index, including missing elements', function() {
+    Base58.validCharacters(Array(1)).should.equal(false);
+    Base58.validCharacters({ 0: '1', length: 1, extra: '0' }).should.equal(true);
+    Base58.validCharacters({ length: 1 }).should.equal(false);
+  });
+
+  it('preserves empty collections and validates boxed strings', function() {
+    [null, undefined, 42, true, '', [], {}].forEach(function(chars) {
+      Base58.validCharacters(chars).should.equal(true);
+    });
+    Base58.validCharacters(new String('1A')).should.equal(true);
+    Base58.validCharacters(new String('0')).should.equal(false);
   });
 
   it('should make an instance without "new"', function() {
@@ -43,7 +64,7 @@ describe('Base58', function() {
 
     it('should set a blank buffer', function() {
       Base58().set({
-        buf: new buffer.Buffer([])
+        buf: Buffer.from([])
       });
     });
 

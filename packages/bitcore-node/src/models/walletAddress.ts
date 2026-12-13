@@ -1,20 +1,20 @@
-import { CoinStorage, ICoin } from './coin';
-import { TransformOptions } from '../types/TransformOptions';
-import { ObjectID } from 'mongodb';
-import { BaseModel } from './base';
-import { IWallet } from './wallet';
-import { TransactionStorage } from './transaction';
-import { StorageService } from '../services/storage';
-import { partition } from '../utils/partition';
 import { Readable, Transform, Writable } from 'stream';
+import { ObjectID } from 'mongodb';
+import { StorageService } from '../services/storage';
+import { TransformOptions } from '../types/TransformOptions';
+import { partition } from '../utils';
+import { BaseModel } from './base';
+import { CoinStorage, ICoin } from './coin';
+import { TransactionStorage } from './transaction';
+import { IWallet } from './wallet';
 
-export type IWalletAddress = {
+export interface IWalletAddress {
   wallet: ObjectID;
   address: string;
   chain: string;
   network: string;
   processed: boolean;
-};
+}
 
 export class WalletAddressModel extends BaseModel<IWalletAddress> {
   constructor(storage?: StorageService) {
@@ -26,19 +26,21 @@ export class WalletAddressModel extends BaseModel<IWalletAddress> {
   onConnect() {
     this.collection.createIndex({ chain: 1, network: 1, address: 1, wallet: 1 }, { background: true, unique: true });
     this.collection.createIndex({ chain: 1, network: 1, wallet: 1, address: 1 }, { background: true, unique: true });
+    this.collection.createIndex({ chain: 1, network: 1, address: 1, lastQueryTime: 1 }, { background: true, sparse: true });
   }
 
   _apiTransform(walletAddress: { address: string }, options?: TransformOptions) {
-    let transform = { address: walletAddress.address };
+    const transform = { address: walletAddress.address };
     if (options && options.object) {
       return transform;
     }
     return JSON.stringify(transform);
   }
 
-  async updateCoins(params: { wallet: IWallet; addresses: string[] }) {
-    const { wallet, addresses } = params;
+  async updateCoins(params: { wallet: IWallet; addresses: string[]; opts?: { reprocess?: boolean } }) {
+    const { wallet, addresses, opts } = params;
     const { chain, network } = wallet;
+    const { reprocess } = opts || {};
 
     class AddressInputStream extends Readable {
       addressBatches: string[][];
@@ -64,17 +66,19 @@ export class WalletAddressModel extends BaseModel<IWalletAddress> {
       }
       async _transform(addressBatch, _, callback) {
         try {
-          let exists = (await WalletAddressStorage.collection
-            .find({ chain, network, wallet: wallet._id, address: { $in: addressBatch } })
-            .project({ address: 1, processed: 1 })
-            .toArray())
-            .filter(walletAddress => walletAddress.processed)
-            .map(walletAddress => walletAddress.address);
-          this.push(
-            addressBatch.filter(address => {
-              return !exists.includes(address);
-            })
-          );
+          if (reprocess) {
+            this.push(addressBatch);
+          } else {
+            const exists = (
+              await WalletAddressStorage.collection
+                .find({ chain, network, wallet: wallet._id, address: { $in: addressBatch } })
+                .project({ address: 1, processed: 1 })
+                .toArray()
+            )
+              .filter(walletAddress => walletAddress.processed)
+              .map(walletAddress => walletAddress.address);
+            this.push(addressBatch.filter(address => !exists.includes(address)));
+          }
           callback();
         } catch (err) {
           callback(err);
@@ -92,17 +96,14 @@ export class WalletAddressModel extends BaseModel<IWalletAddress> {
         }
         try {
           await WalletAddressStorage.collection.bulkWrite(
-            addressBatch.map(address => {
-              return {
-                insertOne: {
-                  document: { chain, network, wallet: wallet._id, address, processed: false }
-                }
-              };
-            })
-          ),
-            { ordered: false };
-
-        } catch (err) {
+            addressBatch.map(address => ({
+              insertOne: {
+                document: { chain, network, wallet: wallet._id, address, processed: false }
+              }
+            })),
+            { ordered: false }
+          );
+        } catch (err: any) {
           // Ignore duplicate keys, they may be half processed
           if (err.code !== 11000) {
             return callback(err);
@@ -123,14 +124,12 @@ export class WalletAddressModel extends BaseModel<IWalletAddress> {
         }
         try {
           await CoinStorage.collection.bulkWrite(
-            addressBatch.map(address => {
-              return {
-                updateMany: {
-                  filter: { chain, network, address },
-                  update: { $addToSet: { wallets: wallet._id } }
-                }
-              };
-            }),
+            addressBatch.map(address => ({
+              updateMany: {
+                filter: { chain, network, address },
+                update: { $addToSet: { wallets: wallet._id } }
+              }
+            })),
             { ordered: false }
           );
           this.push(addressBatch);
@@ -243,7 +242,7 @@ export class WalletAddressModel extends BaseModel<IWalletAddress> {
         return reject(err);
       });
     };
-    return new Promise((resolve, reject) => {
+    return new Promise<void>((resolve, reject) => {
       markProcessedStream.on('unpipe', () => {
         return resolve();
       });
@@ -264,6 +263,11 @@ export class WalletAddressModel extends BaseModel<IWalletAddress> {
         .pipe(markProcessedStream);
     });
   }
+
+  async updateLastQueryTime(params: { chain: string; network: string; address: string }) {
+    const { chain, network, address } = params;
+    return this.collection.updateOne({ chain, network, address }, { $set: { lastQueryTime: new Date() } });
+  }
 }
 
-export let WalletAddressStorage = new WalletAddressModel();
+export const WalletAddressStorage = new WalletAddressModel();

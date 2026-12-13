@@ -1,31 +1,32 @@
-export type BitcoinAddress = {
+export interface BitcoinAddress {
   toString: (stripCash: boolean) => string;
-};
-export type BitcoinScript = {
+}
+export interface BitcoinScript {
   toBuffer: () => Buffer;
   toHex: () => string;
   classify: () => string;
   chunks: Array<{ buf: Buffer }>;
   toAddress: (network: string) => BitcoinAddress;
-};
-export type BitcoinInputObj = {
+}
+export interface BitcoinInputObj {
   prevTxId: string;
   outputIndex: number;
-};
-export type BitcoinInput = {
+  sequenceNumber: number;
+}
+export interface BitcoinInput {
   toObject: () => BitcoinInputObj;
-};
-export type BitcoinOutput = {
+}
+export interface BitcoinOutput {
   script: BitcoinScript;
   satoshis: number;
-};
-export type BitcoinTransactionType = {
+}
+export interface BitcoinTransactionType {
   outputAmount: number;
   hash: string;
-  _hash: undefined | string;
+  _hash?: string;
   isCoinbase: () => boolean;
   outputs: BitcoinOutput[];
   inputs: BitcoinInput[];
   toBuffer: () => Buffer;
   nLockTime: number;
-};
+}

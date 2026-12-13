@@ -39,7 +39,14 @@ describe('Point', function() {
       var p = Point(valid.x,valid.y);
       var a = p.getX().toBuffer({size: 32});
       a.length.should.equal(32);
-      a.should.deep.equal(new Buffer(valid.x, 'hex'));
+      a.should.deep.equal( Buffer.from(valid.x, 'hex'));
+    });
+
+    it('should return a bitcore BN instance', function() {
+      var p = Point.getG();
+      var x = p.getX();
+      x.should.be.instanceof(BN);
+      x.constructor.should.equal(BN);
     });
 
   });
@@ -55,7 +62,7 @@ describe('Point', function() {
       var p = Point(valid.x,valid.y);
       var a = p.getY().toBuffer({size: 32});
       a.length.should.equal(32);
-      a.should.deep.equal(new Buffer(valid.y, 'hex'));
+      a.should.deep.equal( Buffer.from(valid.y, 'hex'));
     });
 
   });

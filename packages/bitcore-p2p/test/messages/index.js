@@ -1,25 +1,25 @@
 'use strict';
 
-var chai = require('chai');
-var should = chai.should();
+const chai = require('chai');
+const Buffers = require('buffers');
+const P2P = require('../../');
+const bitcore = require('@bitpay-labs/bitcore-lib');
+const Data = require('../data/messages'); // todo merge with commandData
+const commandData = require('../data/messages.json');
 
-var Buffers = require('buffers');
-var P2P = require('../../');
-var Messages = P2P.Messages;
-var messages = new Messages();
-var bitcore = require('bitcore-lib');
-var Data = require('../data/messages'); //todo merge with commandData
-var commandData = require('../data/messages.json');
+const should = chai.should();
+const Messages = P2P.Messages;
+const messages = new Messages();
 
 function getPayloadBuffer(messageBuffer) {
-  return new Buffer(messageBuffer.slice(48), 'hex');
+  return Buffer.from(messageBuffer.slice(48), 'hex');
 }
 
 describe('Messages', function() {
 
   var buildMessage = function(hex) {
     var m = Buffers();
-    m.push(new Buffer(hex, 'hex'));
+    m.push(Buffer.from(hex, 'hex'));
     return m;
   };
 
@@ -78,7 +78,7 @@ describe('Messages', function() {
         var outputBuffer = message.getPayload();
         outputBuffer.toString('hex').should.equal(payloadBuffer.toString('hex'));
         outputBuffer.should.deep.equal(payloadBuffer);
-        var expectedBuffer = new Buffer(commandData[command].message, 'hex');
+        var expectedBuffer = Buffer.from(commandData[command].message, 'hex');
         message.toBuffer().should.deep.equal(expectedBuffer);
         done();
       });
@@ -162,6 +162,17 @@ describe('Messages', function() {
   });
 
   describe('#parseBuffer', function() {
+    it('continues parsing after an unsupported Verge peer announcement', function() {
+      const vergeMessages = new Messages({ verge: true });
+      const announcement = vergeMessages.VerAck();
+      announcement.command = 'sendheaders';
+      const ping = vergeMessages.Ping();
+      const messagesOnWire = Buffer.concat([announcement.toBuffer(), ping.toBuffer()]);
+      const received = vergeMessages.parseBuffer(buildMessage(messagesOnWire.toString('hex')));
+      received.command.should.equal('ping');
+      received.nonce.should.deep.equal(ping.nonce);
+    });
+
     it('fails with invalid command', function() {
       var invalidCommand = 'f9beb4d96d616c6963696f757300000025000000bd5e830c' +
         '0102000000ec3995c1bf7269ff728818a65e53af00cbbee6b6eca8ac9ce7bc79d87' +

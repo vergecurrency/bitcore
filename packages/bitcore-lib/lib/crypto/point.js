@@ -1,12 +1,12 @@
 'use strict';
 
-var BN = require('./bn');
-var BufferUtil = require('../util/buffer');
+const EC = require('elliptic').ec;
+const BufferUtil = require('../util/buffer');
+const BN = require('./bn');
 
-var EC = require('elliptic').ec;
-var ec = new EC('secp256k1');
-var ecPoint = ec.curve.point.bind(ec.curve);
-var ecPointFromX = ec.curve.pointFromX.bind(ec.curve);
+const ec = new EC('secp256k1');
+const ecPoint = ec.curve.point.bind(ec.curve);
+const ecPointFromX = ec.curve.pointFromX.bind(ec.curve);
 
 /**
  *
@@ -20,10 +20,11 @@ var ecPointFromX = ec.curve.pointFromX.bind(ec.curve);
  * @returns {Point} An instance of Point
  * @constructor
  */
-var Point = function Point(x, y, isRed) {
+const Point = function Point(x, y, isRed) {
+  let point;
   try {
-    var point = ecPoint(x, y, isRed);
-  } catch (e) {
+    point = ecPoint(x, y, isRed);
+  } catch {
     throw new Error('Invalid Point');
   }
   point.validate();
@@ -41,10 +42,11 @@ Point.prototype = Object.getPrototypeOf(ec.curve.point());
  * @throws {Error} A validation error if exists
  * @returns {Point} An instance of Point
  */
-Point.fromX = function fromX(odd, x){
+Point.fromX = function fromX(odd, x) {
+  let point;
   try {
-    var point = ecPointFromX(x, odd);
-  } catch (e) {
+    point = ecPointFromX(x, odd);
+  } catch {
     throw new Error('Invalid X');
   }
   point.validate();
@@ -65,7 +67,7 @@ Point.getG = function getG() {
 /**
  *
  * Will return the max of range of valid private keys as governed by the secp256k1 ECDSA standard.
- *
+ * (A.K.A curve order)
  * @link https://en.bitcoin.it/wiki/Private_key#Range_of_valid_ECDSA_private_keys
  * @returns {BN} A BN instance of the number of points on the curve
  */
@@ -73,7 +75,16 @@ Point.getN = function getN() {
   return new BN(ec.curve.n.toArray());
 };
 
-Point.prototype._getX = Point.prototype.getX;
+/**
+ * Secp256k1 field size
+ * @returns {BN} A BN instance of the field size
+ */
+Point.getP = function() {
+  return ec.curve.p.clone();
+};
+
+if (!Point.prototype._getX)
+  Point.prototype._getX = Point.prototype.getX;
 
 /**
  *
@@ -85,7 +96,8 @@ Point.prototype.getX = function getX() {
   return new BN(this._getX().toArray());
 };
 
-Point.prototype._getY = Point.prototype.getY;
+if (!Point.prototype._getY)
+  Point.prototype._getY = Point.prototype.getY;
 
 /**
  *
@@ -108,14 +120,14 @@ Point.prototype.getY = function getY() {
  */
 Point.prototype.validate = function validate() {
 
-  if (this.isInfinity()){
+  if (this.isInfinity()) {
     throw new Error('Point cannot be equal to Infinity');
   }
 
-  var p2;
+  let p2;
   try {
     p2 = ecPointFromX(this.getX(), this.getY().isOdd());
-  } catch (e) {
+  } catch {
     throw new Error('Point does not lie on the curve');
   }
 
@@ -124,7 +136,7 @@ Point.prototype.validate = function validate() {
   }
 
 
-  //todo: needs test case
+  // todo: needs test case
   if (!(this.mul(Point.getN()).isInfinity())) {
     throw new Error('Point times N must be infinity');
   }
@@ -134,17 +146,40 @@ Point.prototype.validate = function validate() {
 };
 
 Point.pointToCompressed = function pointToCompressed(point) {
-  var xbuf = point.getX().toBuffer({size: 32});
-  var ybuf = point.getY().toBuffer({size: 32});
+  const xbuf = point.getX().toBuffer({ size: 32 });
+  const ybuf = point.getY().toBuffer({ size: 32 });
 
-  var prefix;
-  var odd = ybuf[ybuf.length - 1] % 2;
+  let prefix;
+  const odd = ybuf[ybuf.length - 1] % 2;
   if (odd) {
     prefix = Buffer.from([0x03]);
   } else {
     prefix = Buffer.from([0x02]);
   }
   return BufferUtil.concat([prefix, xbuf]);
+};
+
+
+Point.prototype.liftX = function() {
+  const fieldSize = Point.getP();
+  const zero = new BN(0);
+  const one = new BN(1);
+  const two = new BN(2);
+  const three = new BN(3);
+  const four = new BN(4);
+  const seven = new BN(7);
+  const red = BN.red('k256');
+
+  const c = this.x.pow(three).add(seven).mod(fieldSize);
+  const y = c.toRed(red).redPow(fieldSize.add(one).div(four)).mod(fieldSize);
+  
+  if (!c.eq(y.pow(two).mod(fieldSize))) {
+    throw new Error('liftX failed');
+  }
+  
+  const pointX = this.x.red ? this.x.fromRed() : this.x;
+  const pointY = y.mod(two).eq(zero) ? y.fromRed() : fieldSize.sub(y);
+  return new Point(pointX, pointY, true);
 };
 
 module.exports = Point;

@@ -1,39 +1,42 @@
 'use strict';
 
-var _ = require('lodash');
-var $ = require('../util/preconditions');
-var buffer = require('buffer');
-var compare = Buffer.compare || require('buffer-compare');
+const buffer = require('buffer');
+const Address = require('../address');
+const BN = require('../crypto/bn');
+const Hash = require('../crypto/hash');
+const Signature = require('../crypto/signature');
+const BufferReader = require('../encoding/bufferreader');
+const BufferWriter = require('../encoding/bufferwriter');
+const errors = require('../errors');
+const PrivateKey = require('../privatekey');
+const Script = require('../script');
+const BufferUtil = require('../util/buffer');
+const JSUtil = require('../util/js');
+const $ = require('../util/preconditions');
+const compare = Buffer.compare || require('buffer-compare');
+const Input = require('./input');
+const Output = require('./output');
+const Sighash = require('./sighash');
+const SighashSchnorr = require('./sighashschnorr');
+const SighashWitness = require('./sighashwitness');
+const UnspentOutput = require('./unspentoutput');
 
-var errors = require('../errors');
-var BufferUtil = require('../util/buffer');
-var JSUtil = require('../util/js');
-var BufferReader = require('../encoding/bufferreader');
-var BufferWriter = require('../encoding/bufferwriter');
-var Hash = require('../crypto/hash');
-var Signature = require('../crypto/signature');
-var Sighash = require('./sighash');
-var SighashWitness = require('./sighashwitness');
+const objectToString = Object.prototype.toString;
 
-var Address = require('../address');
-var UnspentOutput = require('./unspentoutput');
-var Input = require('./input');
-var PublicKeyHashInput = Input.PublicKeyHash;
-var PublicKeyInput = Input.PublicKey;
-var MultiSigScriptHashInput = Input.MultiSigScriptHash;
-var MultiSigInput = Input.MultiSig;
-var Output = require('./output');
-var Script = require('../script');
-var PrivateKey = require('../privatekey');
-var BN = require('../crypto/bn');
+const PublicKeyHashInput = Input.PublicKeyHash;
+const PublicKeyInput = Input.PublicKey;
+const MultiSigScriptHashInput = Input.MultiSigScriptHash;
+const MultiSigInput = Input.MultiSig;
+const TaprootInput = Input.Taproot;
 
 /**
  * Represents a transaction, a set of inputs and outputs to change ownership of tokens
  *
- * @param {*} serialized
+ * @param {*} [serialized]
+ * @param {*} [opts]
  * @constructor
  */
-function Transaction(serialized) {
+function Transaction(serialized, opts) {
   if (!(this instanceof Transaction)) {
     return new Transaction(serialized);
   }
@@ -49,8 +52,8 @@ function Transaction(serialized) {
       this.fromString(serialized);
     } else if (BufferUtil.isBuffer(serialized)) {
       this.fromBuffer(serialized);
-    } else if (_.isObject(serialized)) {
-      this.fromObject(serialized);
+    } else if (typeof serialized === 'object' && serialized !== null) {
+      this.fromObject(serialized, opts);
     } else {
       throw new errors.InvalidArgument('Must provide an object or string to deserialize a transaction');
     }
@@ -58,9 +61,9 @@ function Transaction(serialized) {
     this._newTransaction();
   }
 }
-var CURRENT_VERSION = 1;
-var DEFAULT_NLOCKTIME = 0;
-var MAX_BLOCK_SIZE = 1000000;
+const CURRENT_VERSION = 2;
+const DEFAULT_NLOCKTIME = 0;
+const MAX_BLOCK_SIZE = 1000000;
 
 // Minimum amount for an output for it not to be considered a dust output
 Transaction.DUST_AMOUNT = 546;
@@ -69,7 +72,7 @@ Transaction.DUST_AMOUNT = 546;
 Transaction.FEE_SECURITY_MARGIN = 150;
 
 // max amount of satoshis in circulation
-Transaction.MAX_MONEY = 16555000000 * 1e8;
+Transaction.MAX_MONEY = 21000000 * 1e8;
 
 // nlocktime limit to be considered block height rather than a timestamp
 Transaction.NLOCKTIME_BLOCKHEIGHT_LIMIT = 5e8;
@@ -94,11 +97,11 @@ Transaction.MAXIMUM_EXTRA_SIZE = 4 + 9 + 9 + 4;
  * @return {Transaction}
  */
 Transaction.shallowCopy = function(transaction) {
-  var copy = new Transaction(transaction.toBuffer());
+  const copy = new Transaction(transaction.toBuffer());
   return copy;
 };
 
-var hashProperty = {
+const hashProperty = {
   configurable: false,
   enumerable: true,
   get: function() {
@@ -107,7 +110,7 @@ var hashProperty = {
   }
 };
 
-var witnessHashProperty = {
+const witnessHashProperty = {
   configurable: false,
   enumerable: true,
   get: function() {
@@ -119,7 +122,7 @@ Object.defineProperty(Transaction.prototype, 'witnessHash', witnessHashProperty)
 Object.defineProperty(Transaction.prototype, 'hash', hashProperty);
 Object.defineProperty(Transaction.prototype, 'id', hashProperty);
 
-var ioProperty = {
+const ioProperty = {
   configurable: false,
   enumerable: true,
   get: function() {
@@ -132,11 +135,35 @@ ioProperty.get = function() {
 };
 Object.defineProperty(Transaction.prototype, 'outputAmount', ioProperty);
 
+Object.defineProperty(Transaction.prototype, 'size', {
+  configurable: false,
+  enumerable: false,
+  get: function() {
+    return this._calculateSize();
+  }
+});
+
+Object.defineProperty(Transaction.prototype, 'vsize', {
+  configurable: false,
+  enumerable: false,
+  get: function() {
+    return this._calculateVSize();
+  }
+});
+
+Object.defineProperty(Transaction.prototype, 'weight', {
+  configurable: false,
+  enumerable: false,
+  get: function() {
+    return this._calculateWeight();
+  }
+});
+
 /**
  * Retrieve the little endian hash of the transaction (used for serialization)
  * @return {Buffer}
  */
-Transaction.prototype._getHash = function () {
+Transaction.prototype._getHash = function() {
   return Hash.sha256sha256(this.toBuffer(true));
 };
 
@@ -144,7 +171,7 @@ Transaction.prototype._getHash = function () {
  * Retrieve the little endian hash of the transaction including witness data
  * @return {Buffer}
  */
-Transaction.prototype._getWitnessHash = function () {
+Transaction.prototype._getWitnessHash = function() {
   return Hash.sha256sha256(this.toBuffer(false));
 };
 
@@ -182,18 +209,18 @@ Transaction.prototype.uncheckedSerialize = Transaction.prototype.toString = func
  * @return {string}
  */
 Transaction.prototype.checkedSerialize = function(opts) {
-  var serializationError = this.getSerializationError(opts);
+  const serializationError = this.getSerializationError(opts);
   if (serializationError) {
     serializationError.message += ' - For more information please see: ' +
-      'https://bitcore.io/api/lib/transaction#serialization-checks';
+      'https://github.com/bitpay/bitcore/blob/master/packages/bitcore-lib/docs/transaction.md#serialization-checks';
     throw serializationError;
   }
   return this.uncheckedSerialize();
 };
 
 Transaction.prototype.invalidSatoshis = function() {
-  var invalid = false;
-  for (var i = 0; i < this.outputs.length; i++) {
+  let invalid = false;
+  for (let i = 0; i < this.outputs.length; i++) {
     if (this.outputs[i].invalidSatoshis()) {
       invalid = true;
     }
@@ -215,8 +242,8 @@ Transaction.prototype.getSerializationError = function(opts) {
     return new errors.Transaction.InvalidSatoshis();
   }
 
-  var unspent = this._getUnspentValue();
-  var unspentError;
+  const unspent = this._getUnspentValue();
+  let unspentError;
   if (unspent < 0) {
     if (!opts.disableMoreOutputThanInput) {
       unspentError = new errors.Transaction.InvalidOutputAmountSum();
@@ -232,14 +259,14 @@ Transaction.prototype.getSerializationError = function(opts) {
 
 Transaction.prototype._hasFeeError = function(opts, unspent) {
 
-  if (!_.isUndefined(this._fee) && this._fee !== unspent) {
+  if (this._fee != null && this._fee !== unspent) {
     return new errors.Transaction.FeeError.Different(
       'Unspent value is ' + unspent + ' but specified fee is ' + this._fee
     );
   }
 
   if (!opts.disableLargeFees) {
-    var maximumFee = Math.floor(Transaction.FEE_SECURITY_MARGIN * this._estimateFee());
+    const maximumFee = Math.floor(Transaction.FEE_SECURITY_MARGIN * this._estimateFee());
     if (unspent > maximumFee) {
       if (this._missingChange()) {
         return new errors.Transaction.ChangeAddressMissing(
@@ -253,7 +280,7 @@ Transaction.prototype._hasFeeError = function(opts, unspent) {
   }
 
   if (!opts.disableSmallFees) {
-    var minimumFee = this._estimateFee();
+    const minimumFee = Math.ceil(this._estimateFee() / Transaction.FEE_SECURITY_MARGIN);
     if (unspent < minimumFee) {
       return new errors.Transaction.FeeError.TooSmall(
         'expected more than ' + minimumFee + ' but got ' + unspent
@@ -270,12 +297,11 @@ Transaction.prototype._hasDustOutputs = function(opts) {
   if (opts.disableDustOutputs) {
     return;
   }
-  var index, output;
-  for (index in this.outputs) {
-    output = this.outputs[index];
-    if (output.satoshis < Transaction.DUST_AMOUNT && !output.script.isDataOut()) {
-      return new errors.Transaction.DustOutputs();
-    }
+  
+  if (
+    this.outputs.some(output => output.satoshis < Transaction.DUST_AMOUNT && !output.script.isDataOut())
+  ) {
+    return new errors.Transaction.DustOutputs();
   }
 };
 
@@ -293,12 +319,12 @@ Transaction.prototype.inspect = function() {
 };
 
 Transaction.prototype.toBuffer = function(noWitness) {
-  var writer = new BufferWriter();
+  const writer = new BufferWriter();
   return this.toBufferWriter(writer, noWitness).toBuffer();
 };
 
 Transaction.prototype.hasWitnesses = function() {
-  for (var i = 0; i < this.inputs.length; i++) {
+  for (let i = 0; i < this.inputs.length; i++) {
     if (this.inputs[i].hasWitnesses()) {
       return true;
     }
@@ -308,34 +334,32 @@ Transaction.prototype.hasWitnesses = function() {
 
 Transaction.prototype.toBufferWriter = function(writer, noWitness) {
   writer.writeInt32LE(this.version);
-  writer.writeInt32LE(this.timestamp);
 
-  var hasWitnesses = this.hasWitnesses();
+  const hasWitnesses = this.hasWitnesses();
 
   if (hasWitnesses && !noWitness) {
-    writer.write(new Buffer('0001', 'hex'));
+    writer.write(Buffer.from('0001', 'hex'));
   }
 
-  writer.writeVarintNum(this.inputs.length);
-
-  _.each(this.inputs, function(input) {
+  writer.writeVarintNum(this.inputs ? this.inputs.length : 0);
+  for (const input of this.inputs || []) {
     input.toBufferWriter(writer);
-  });
+  }
 
-  writer.writeVarintNum(this.outputs.length);
-  _.each(this.outputs, function(output) {
+  writer.writeVarintNum(this.outputs ? this.outputs.length : 0);
+  for (const output of this.outputs || []) {
     output.toBufferWriter(writer);
-  });
+  }
 
   if (hasWitnesses && !noWitness) {
-    _.each(this.inputs, function(input) {
-      var witnesses = input.getWitnesses();
+    for (const input of this.inputs) {
+      const witnesses = input.getWitnesses();
       writer.writeVarintNum(witnesses.length);
-      for (var j = 0; j < witnesses.length; j++) {
+      for (let j = 0; j < witnesses.length; j++) {
         writer.writeVarintNum(witnesses[j].length);
         writer.write(witnesses[j]);
       }
-    });
+    }
   }
 
   writer.writeUInt32LE(this.nLockTime);
@@ -343,41 +367,41 @@ Transaction.prototype.toBufferWriter = function(writer, noWitness) {
 };
 
 Transaction.prototype.fromBuffer = function(buffer) {
-  var reader = new BufferReader(buffer);
+  const reader = new BufferReader(buffer);
   return this.fromBufferReader(reader);
 };
 
 Transaction.prototype.fromBufferReader = function(reader) {
   $.checkArgument(!reader.finished(), 'No transaction data received');
+
   this.version = reader.readInt32LE();
-  this.timestamp = reader.readInt32LE();
-  var sizeTxIns = reader.readVarintNum();
+  let sizeTxIns = reader.readVarintNum();
 
   // check for segwit
-  var hasWitnesses = false;
+  let hasWitnesses = false;
   if (sizeTxIns === 0 && reader.buf[reader.pos] !== 0) {
     reader.pos += 1;
     hasWitnesses = true;
     sizeTxIns = reader.readVarintNum();
   }
 
-  for (var i = 0; i < sizeTxIns; i++) {
-    var input = Input.fromBufferReader(reader);
+  for (let i = 0; i < sizeTxIns; i++) {
+    const input = Input.fromBufferReader(reader);
     this.inputs.push(input);
   }
 
-  var sizeTxOuts = reader.readVarintNum();
-  for (var j = 0; j < sizeTxOuts; j++) {
+  const sizeTxOuts = reader.readVarintNum();
+  for (let j = 0; j < sizeTxOuts; j++) {
     this.outputs.push(Output.fromBufferReader(reader));
   }
 
   if (hasWitnesses) {
-    for (var k = 0; k < sizeTxIns; k++) {
-      var itemCount = reader.readVarintNum();
-      var witnesses = [];
-      for (var l = 0; l < itemCount; l++) {
-        var size = reader.readVarintNum();
-        var item = reader.read(size);
+    for (let k = 0; k < sizeTxIns; k++) {
+      const itemCount = reader.readVarintNum();
+      const witnesses = [];
+      for (let l = 0; l < itemCount; l++) {
+        const size = reader.readVarintNum();
+        const item = reader.read(size);
         witnesses.push(item);
       }
       this.inputs[k].setWitnesses(witnesses);
@@ -390,18 +414,11 @@ Transaction.prototype.fromBufferReader = function(reader) {
 
 
 Transaction.prototype.toObject = Transaction.prototype.toJSON = function toObject() {
-  var inputs = [];
-  this.inputs.forEach(function(input) {
-    inputs.push(input.toObject());
-  });
-  var outputs = [];
-  this.outputs.forEach(function(output) {
-    outputs.push(output.toObject());
-  });
-  var obj = {
+  const inputs = this.inputs.map(input => input.toObject());
+  const outputs = this.outputs.map(output => output.toObject());
+  const obj = {
     hash: this.hash,
     version: this.version,
-    timestamp: this.timestamp,
     inputs: inputs,
     outputs: outputs,
     nLockTime: this.nLockTime
@@ -409,48 +426,47 @@ Transaction.prototype.toObject = Transaction.prototype.toJSON = function toObjec
   if (this._changeScript) {
     obj.changeScript = this._changeScript.toString();
   }
-  if (!_.isUndefined(this._changeIndex)) {
+  if (this._changeIndex != null) {
     obj.changeIndex = this._changeIndex;
   }
-  if (!_.isUndefined(this._fee)) {
+  if (this._fee != null) {
     obj.fee = this._fee;
   }
   return obj;
 };
 
-Transaction.prototype.fromObject = function fromObject(arg) {
+Transaction.prototype.fromObject = function fromObject(arg, opts) {
   /* jshint maxstatements: 20 */
-  $.checkArgument(_.isObject(arg) || arg instanceof Transaction);
-  var self = this;
-  var transaction;
+  $.checkArgument(arg instanceof Transaction || (typeof arg === 'object' && arg !== null));
+  let transaction;
   if (arg instanceof Transaction) {
-    transaction = transaction.toObject();
+    transaction = arg.toObject();
   } else {
     transaction = arg;
   }
-  _.each(transaction.inputs, function(input) {
+  for (const input of transaction.inputs || []) {
     if (!input.output || !input.output.script) {
-      self.uncheckedAddInput(new Input(input));
-      return;
+      this.uncheckedAddInput(new Input(input));
+      continue;
     }
-    var script = new Script(input.output.script);
-    var txin;
-    if (script.isPublicKeyHashOut()) {
-      txin = new Input.PublicKeyHash(input);
-    } else if (script.isScriptHashOut() && input.publicKeys && input.threshold) {
+    const script = new Script(input.output.script);
+    let txin;
+    if ((script.isScriptHashOut() || script.isWitnessScriptHashOut()) && input.publicKeys && input.threshold) {
       txin = new Input.MultiSigScriptHash(
-        input, input.publicKeys, input.threshold, input.signatures
+        input, input.publicKeys, input.threshold, input.signatures, opts
       );
+    } else if (script.isPublicKeyHashOut() || script.isWitnessPublicKeyHashOut() || script.isScriptHashOut()) {
+      txin = new Input.PublicKeyHash(input);
     } else if (script.isPublicKeyOut()) {
       txin = new Input.PublicKey(input);
     } else {
       throw new errors.Transaction.Input.UnsupportedScript(input.output.script);
     }
-    self.addInput(txin);
-  });
-  _.each(transaction.outputs, function(output) {
-    self.addOutput(new Output(output));
-  });
+    this.addInput(txin);
+  }
+  for (const output of transaction.outputs || []) {
+    this.addOutput(new Output(output));
+  }
   if (transaction.changeIndex) {
     this._changeIndex = transaction.changeIndex;
   }
@@ -462,13 +478,12 @@ Transaction.prototype.fromObject = function fromObject(arg) {
   }
   this.nLockTime = transaction.nLockTime;
   this.version = transaction.version;
-  this.timestamp = transaction.timestamp;
   this._checkConsistency(arg);
   return this;
 };
 
 Transaction.prototype._checkConsistency = function(arg) {
-  if (!_.isUndefined(this._changeIndex)) {
+  if (this._changeIndex != null) {
     $.checkState(this._changeScript, 'Change script is expected.');
     $.checkState(this.outputs[this._changeIndex], 'Change index points to undefined output.');
     $.checkState(this.outputs[this._changeIndex].script.toString() ===
@@ -488,15 +503,16 @@ Transaction.prototype._checkConsistency = function(arg) {
  */
 Transaction.prototype.lockUntilDate = function(time) {
   $.checkArgument(time);
-  if (_.isNumber(time) && time < Transaction.NLOCKTIME_BLOCKHEIGHT_LIMIT) {
+  if (!isNaN(time) && time < Transaction.NLOCKTIME_BLOCKHEIGHT_LIMIT) {
     throw new errors.Transaction.LockTimeTooEarly();
   }
-  if (_.isDate(time)) {
+  // Handles all values that have an internal class of Date. like prior lodash implementation.
+  if (objectToString.call(time) === '[object Date]') {
     time = time.getTime() / 1000;
   }
 
-  for (var i = 0; i < this.inputs.length; i++) {
-    if (this.inputs[i].sequenceNumber === Input.DEFAULT_SEQNUMBER){
+  for (let i = 0; i < this.inputs.length; i++) {
+    if (this.inputs[i].sequenceNumber === Input.DEFAULT_SEQNUMBER) {
       this.inputs[i].sequenceNumber = Input.DEFAULT_LOCKTIME_SEQNUMBER;
     }
   }
@@ -513,7 +529,7 @@ Transaction.prototype.lockUntilDate = function(time) {
  * @return {Transaction} this
  */
 Transaction.prototype.lockUntilBlockHeight = function(height) {
-  $.checkArgument(_.isNumber(height));
+  $.checkArgument(!isNaN(height));
   if (height >= Transaction.NLOCKTIME_BLOCKHEIGHT_LIMIT) {
     throw new errors.Transaction.BlockHeightTooHigh();
   }
@@ -521,8 +537,8 @@ Transaction.prototype.lockUntilBlockHeight = function(height) {
     throw new errors.Transaction.NLockTimeOutOfRange();
   }
 
-  for (var i = 0; i < this.inputs.length; i++) {
-    if (this.inputs[i].sequenceNumber === Input.DEFAULT_SEQNUMBER){
+  for (let i = 0; i < this.inputs.length; i++) {
+    if (this.inputs[i].sequenceNumber === Input.DEFAULT_SEQNUMBER) {
       this.inputs[i].sequenceNumber = Input.DEFAULT_LOCKTIME_SEQNUMBER;
     }
   }
@@ -592,7 +608,7 @@ Transaction.prototype._newTransaction = function() {
  *
  * @example
  * ```javascript
- * var transaction = new Transaction();
+ * let transaction = new Transaction();
  *
  * // From a pay to public key hash output from bitcoind's listunspent
  * transaction.from({'txid': '0000...', vout: 0, amount: 0.1, scriptPubKey: 'OP_DUP ...'});
@@ -606,22 +622,20 @@ Transaction.prototype._newTransaction = function() {
  * ```
  *
  * @param {(Array.<Transaction~fromObject>|Transaction~fromObject)} utxo
- * @param {Array=} pubkeys
- * @param {number=} threshold
- * @param {boolean=} nestedWitness - Indicates that the utxo is nested witness p2sh
- * @param {Object=} opts - Several options:
+ * @param {Array=} [pubkeys]
+ * @param {number=} [threshold]
+ * @param {Object=} [opts] - Several options:
  *        - noSorting: defaults to false, if true and is multisig, don't
  *                      sort the given public keys before creating the script
  */
-Transaction.prototype.from = function(utxo, pubkeys, threshold, nestedWitness, opts) {
-  if (_.isArray(utxo)) {
-    var self = this;
-    _.each(utxo, function(utxo) {
-      self.from(utxo, pubkeys, threshold);
-    });
+Transaction.prototype.from = function(utxo, pubkeys, threshold, opts) {
+  if (Array.isArray(utxo)) {
+    for (const u of utxo) {
+      this.from(u, pubkeys, threshold, opts);
+    };
     return this;
   }
-  var exists = _.some(this.inputs, function(input) {
+  const exists = this.inputs.some(function(input) {
     // TODO: Maybe prevTxId should be a string? Or defined as read only property?
     return input.prevTxId.toString('hex') === utxo.txId && input.outputIndex === utxo.outputIndex;
   });
@@ -629,55 +643,87 @@ Transaction.prototype.from = function(utxo, pubkeys, threshold, nestedWitness, o
     return this;
   }
   if (pubkeys && threshold) {
-    this._fromMultisigUtxo(utxo, pubkeys, threshold, nestedWitness, opts);
+    this._fromMultisigUtxo(utxo, pubkeys, threshold, opts);
   } else {
-    this._fromNonP2SH(utxo);
+    this._fromNonP2SH(utxo, opts);
   }
   return this;
 };
 
-Transaction.prototype._fromNonP2SH = function(utxo) {
-  var clazz;
+/**
+ * associateInputs - Update inputs with utxos, allowing you to specify value, and pubkey.
+ * Populating these inputs allows for them to be signed with .sign(privKeys)
+ *
+ * @param {Array<Object>} utxos
+ * @param {Array<string | PublicKey>} pubkeys
+ * @param {number} threshold
+ * @param {Object} opts
+ * @returns {Array<number>}
+ */
+Transaction.prototype.associateInputs = function(utxos, pubkeys, threshold, opts = {}) {
+  const indexes = [];
+  for (const utxo of utxos) {
+    const index = this.inputs.findIndex(i => i.prevTxId.toString('hex') === utxo.txId && i.outputIndex === utxo.outputIndex);
+    indexes.push(index);
+    if (index >= 0) {
+      const sequenceNumber = this.inputs[index].sequenceNumber; // preserve the set sequence number
+      this.inputs[index] = this._getInputFrom(utxo, pubkeys, threshold, opts);
+      this.inputs[index].sequenceNumber = sequenceNumber;
+    }
+  }
+  return indexes;
+};
+
+
+Transaction.prototype._selectInputType = function(utxo, pubkeys, threshold) {
+  let clazz;
   utxo = new UnspentOutput(utxo);
-  if (utxo.script.isPublicKeyHashOut()) {
+  if (pubkeys && threshold) {
+    if (utxo.script.isMultisigOut()) {
+      clazz = MultiSigInput;
+    } else if (utxo.script.isScriptHashOut() || utxo.script.isWitnessScriptHashOut()) {
+      clazz = MultiSigScriptHashInput;
+    }
+  } else if (utxo.script.isPublicKeyHashOut() || utxo.script.isWitnessPublicKeyHashOut() || utxo.script.isScriptHashOut()) {
     clazz = PublicKeyHashInput;
+  } else if (utxo.script.isTaproot()) {
+    clazz = TaprootInput;
   } else if (utxo.script.isPublicKeyOut()) {
     clazz = PublicKeyInput;
   } else {
     clazz = Input;
   }
-  this.addInput(new clazz({
-    output: new Output({
-      script: utxo.script,
-      satoshis: utxo.satoshis
-    }),
-    prevTxId: utxo.txId,
-    outputIndex: utxo.outputIndex,
-    script: Script.empty()
-  }));
+  return clazz;
 };
 
-Transaction.prototype._fromMultisigUtxo = function(utxo, pubkeys, threshold, nestedWitness, opts) {
-  $.checkArgument(threshold <= pubkeys.length,
-    'Number of required signatures must be greater than the number of public keys');
-  var clazz;
+
+Transaction.prototype._getInputFrom = function(utxo, pubkeys, threshold, opts = {}) {
   utxo = new UnspentOutput(utxo);
-  if (utxo.script.isMultisigOut()) {
-    clazz = MultiSigInput;
-  } else if (utxo.script.isScriptHashOut()) {
-    clazz = MultiSigScriptHashInput;
-  } else {
-    throw new Error("@TODO");
-  }
-  this.addInput(new clazz({
+  const InputClass = this._selectInputType(utxo, pubkeys, threshold);
+  const input = {
     output: new Output({
       script: utxo.script,
       satoshis: utxo.satoshis
     }),
     prevTxId: utxo.txId,
     outputIndex: utxo.outputIndex,
+    sequenceNumber: opts.sequenceNumber,
     script: Script.empty()
-  }, pubkeys, threshold, false, nestedWitness, opts));
+  };
+  const args = pubkeys && threshold ? [pubkeys, threshold, false, opts] : [];
+  return new InputClass(input, ...args);
+};
+
+Transaction.prototype._fromNonP2SH = function(utxo, opts) {
+  const input = this._getInputFrom(utxo, null, null, opts);
+  this.addInput(input);
+};
+
+Transaction.prototype._fromMultisigUtxo = function(utxo, pubkeys, threshold, opts) {
+  $.checkArgument(threshold <= pubkeys.length,
+    'Number of required signatures must be greater than the number of public keys');
+  const input = this._getInputFrom(utxo, pubkeys, threshold, opts);
+  this.addInput(input);
 };
 
 /**
@@ -692,12 +738,13 @@ Transaction.prototype._fromMultisigUtxo = function(utxo, pubkeys, threshold, nes
  */
 Transaction.prototype.addInput = function(input, outputScript, satoshis) {
   $.checkArgumentType(input, Input, 'input');
-  if (!input.output && (_.isUndefined(outputScript) || _.isUndefined(satoshis))) {
+  if (!input.output && (outputScript == null || satoshis == null)) {
     throw new errors.Transaction.NeedMoreInfo('Need information about the UTXO script and satoshis');
   }
-  if (!input.output && outputScript && !_.isUndefined(satoshis)) {
+  if (!input.output && outputScript && satoshis != null) {
     outputScript = outputScript instanceof Script ? outputScript : new Script(outputScript);
-    $.checkArgumentType(satoshis, 'number', 'satoshis');
+    satoshis = parseInt(satoshis);
+    $.checkArgument(JSUtil.isNaturalNumber(satoshis), 'satoshis must be a natural number');
     input.output = new Output({
       script: outputScript,
       satoshis: satoshis
@@ -727,9 +774,9 @@ Transaction.prototype.uncheckedAddInput = function(input) {
  * @return {boolean}
  */
 Transaction.prototype.hasAllUtxoInfo = function() {
-  return _.every(this.inputs.map(function(input) {
+  return this.inputs.every(function(input) {
     return !!input.output;
-  }));
+  });
 };
 
 /**
@@ -741,7 +788,8 @@ Transaction.prototype.hasAllUtxoInfo = function() {
  * @return {Transaction} this, for chaining
  */
 Transaction.prototype.fee = function(amount) {
-  $.checkArgument(_.isNumber(amount), 'amount must be a number');
+  amount = parseInt(amount);
+  $.checkArgument(!isNaN(amount), 'amount must be a number');
   this._fee = amount;
   this._updateChangeOutput();
   return this;
@@ -756,7 +804,8 @@ Transaction.prototype.fee = function(amount) {
  * @return {Transaction} this, for chaining
  */
 Transaction.prototype.feePerKb = function(amount) {
-  $.checkArgument(_.isNumber(amount), 'amount must be a number');
+  amount = parseFloat(amount); // fee rate can be a fractional number (float)
+  $.checkArgument(!isNaN(amount), 'amount must be a number');
   this._feePerKb = amount;
   this._updateChangeOutput();
   return this;
@@ -771,8 +820,9 @@ Transaction.prototype.feePerKb = function(amount) {
  * @param {number} amount satoshis per Byte to be sent
  * @return {Transaction} this, for chaining
  */
-Transaction.prototype.feePerByte = function (amount) {
-  $.checkArgument(_.isNumber(amount), 'amount must be a number');
+Transaction.prototype.feePerByte = function(amount) {
+  amount = parseFloat(amount); // fee rate can be a fractional number (float)
+  $.checkArgument(!isNaN(amount), 'amount must be a number');
   this._feePerByte = amount;
   this._updateChangeOutput();
   return this;
@@ -801,7 +851,7 @@ Transaction.prototype.change = function(address) {
  * @return {Output} change output, if it exists
  */
 Transaction.prototype.getChangeOutput = function() {
-  if (!_.isUndefined(this._changeIndex)) {
+  if (this._changeIndex != null) {
     return this.outputs[this._changeIndex];
   }
   return null;
@@ -824,18 +874,15 @@ Transaction.prototype.getChangeOutput = function() {
  * @return {Transaction} this, for chaining
  */
 Transaction.prototype.to = function(address, amount) {
-  if (_.isArray(address)) {
-    var self = this;
-    _.each(address, function(to) {
-      self.to(to.address, to.satoshis);
-    });
+  if (Array.isArray(address)) {
+    for (const to of address) {
+      this.to(to.address, to.satoshis);
+    }
     return this;
   }
 
-  $.checkArgument(
-    JSUtil.isNaturalNumber(amount),
-    'Amount is expected to be a positive integer'
-  );
+  amount = parseInt(amount);
+  $.checkArgument(JSUtil.isNaturalNumber(amount), 'Amount is expected to be a positive integer');
   this.addOutput(new Output({
     script: Script(new Address(address)),
     satoshis: amount
@@ -903,12 +950,11 @@ Transaction.prototype._addOutput = function(output) {
  * @return {Number} the transaction total output amount
  */
 Transaction.prototype._getOutputAmount = function() {
-  if (_.isUndefined(this._outputAmount)) {
-    var self = this;
+  if (this._outputAmount == null) {
     this._outputAmount = 0;
-    _.each(this.outputs, function(output) {
-      self._outputAmount += output.satoshis;
-    });
+    for (const output of this.outputs || []) {
+      this._outputAmount += output.satoshis;
+    }
   }
   return this._outputAmount;
 };
@@ -920,29 +966,31 @@ Transaction.prototype._getOutputAmount = function() {
  * @return {Number} the transaction total input amount
  */
 Transaction.prototype._getInputAmount = function() {
-  if (_.isUndefined(this._inputAmount)) {
-    this._inputAmount = _.sumBy(this.inputs, function(input) {
-      if (_.isUndefined(input.output)) {
+  if (this._inputAmount == null) {
+    this._inputAmount = (this.inputs || []).reduce((amt, input) => {
+      if (input.output == null) {
         throw new errors.Transaction.Input.MissingPreviousOutput();
       }
-      return input.output.satoshis;
-    });
+      return amt + input.output.satoshis;
+    }, 0);
   }
   return this._inputAmount;
 };
 
-Transaction.prototype._updateChangeOutput = function() {
+Transaction.prototype._updateChangeOutput = function(noClearSigs) {
   if (!this._changeScript) {
     return;
   }
-  this._clearSignatures();
-  if (!_.isUndefined(this._changeIndex)) {
+  if (!noClearSigs) {
+    this._clearSignatures();
+  }
+  if (this._changeIndex != null) {
     this._removeOutput(this._changeIndex);
   }
-  var available = this._getUnspentValue();
-  var fee = this.getFee();
-  var changeAmount = available - fee;
-  if (changeAmount > 0) {
+  const available = this._getUnspentValue();
+  const fee = this.getFee();
+  const changeAmount = available - fee;
+  if (changeAmount > Transaction.DUST_AMOUNT) {
     this._changeIndex = this.outputs.length;
     this._addOutput(new Output({
       script: this._changeScript,
@@ -974,7 +1022,7 @@ Transaction.prototype.getFee = function() {
   if (this.isCoinbase()) {
     return 0;
   }
-  if (!_.isUndefined(this._fee)) {
+  if (this._fee != null) {
     return this._fee;
   }
   // if no change output is set, fees should equal all the unspent amount
@@ -988,18 +1036,27 @@ Transaction.prototype.getFee = function() {
  * Estimates fee from serialized transaction size in bytes.
  */
 Transaction.prototype._estimateFee = function () {
-  var estimatedSize = this._estimateSize();
-  var available = this._getUnspentValue();
-  var feeRate = this._feePerByte || (this._feePerKb || Transaction.FEE_PER_KB) / 1000;
+  const estimatedSize = this._estimateSize();
+  const available = this._getUnspentValue();
+  const feeRate = this._feePerByte || (this._feePerKb || Transaction.FEE_PER_KB) / 1000;
   function getFee(size) {
     return size * feeRate;
   }
-  var fee = Math.ceil(getFee(estimatedSize));
-  var feeWithChange = Math.ceil(getFee(estimatedSize) + getFee(Transaction.CHANGE_OUTPUT_MAX_SIZE));
+  const fee = Math.ceil(getFee(estimatedSize));
+  const feeWithChange = Math.ceil(getFee(estimatedSize) + getFee(this._estimateSizeOfChangeOutput()));
   if (!this._changeScript || available <= feeWithChange) {
     return fee;
   }
   return feeWithChange;
+};
+
+Transaction.prototype._estimateSizeOfChangeOutput = function () {
+  if (!this._changeScript) {
+    return 0;
+  }
+  const scriptLen = this._changeScript.toBuffer().length;
+  // 8 bytes for satoshis + script size + actual script size
+  return 8 + BufferWriter.varintBufNum(scriptLen).length + scriptLen;
 };
 
 Transaction.prototype._getUnspentValue = function() {
@@ -1007,25 +1064,52 @@ Transaction.prototype._getUnspentValue = function() {
 };
 
 Transaction.prototype._clearSignatures = function() {
-  _.each(this.inputs, function(input) {
+  for (const input of this.inputs || []) {
     input.clearSignatures();
-  });
+  }
 };
 
+/**
+ * Estimate the tx size before input signatures are added.
+ */
 Transaction.prototype._estimateSize = function() {
-  var result = Transaction.MAXIMUM_EXTRA_SIZE;
-  _.each(this.inputs, function(input) {
+  let result = 4; // version
+
+  if (this.hasWitnesses()) {
+    result += .5;
+  }
+
+  result += BufferWriter.varintBufNum(this.inputs.length).length;
+  for (const input of this.inputs || []) {
     result += input._estimateSize();
-  });
-  _.each(this.outputs, function(output) {
-    result += output.script.toBuffer().length + 9;
-  });
-  return result;
+  }
+
+  result += BufferWriter.varintBufNum(this.outputs.length).length;
+  for (const output of this.outputs || []) {
+    result += output.calculateSize();
+  }
+
+  result += 4; // nLockTime
+  return Math.ceil(result);
+};
+
+Transaction.prototype._calculateSize = function() {
+  return this.toBuffer().length;
+};
+
+Transaction.prototype._calculateVSize = function(noRound) {
+  const vsize = this._calculateWeight() / 4;
+  return noRound ? vsize : Math.ceil(vsize);
+};
+
+Transaction.prototype._calculateWeight = function() {
+  return (this.toBuffer(true).length * 3) + this.toBuffer(false).length;
 };
 
 Transaction.prototype._removeOutput = function(index) {
-  var output = this.outputs[index];
-  this.outputs = _.without(this.outputs, output);
+  const output = this.outputs[index];
+  // Remove by object identity (maintains prior lodash .without implementation)
+  this.outputs = this.outputs.filter(el => el !== output);
   this._outputAmount = undefined;
 };
 
@@ -1042,18 +1126,29 @@ Transaction.prototype.removeOutput = function(index) {
  */
 Transaction.prototype.sort = function() {
   this.sortInputs(function(inputs) {
-    var copy = Array.prototype.concat.apply([], inputs);
+    // New array, with mutated elements (maintains prior behavior)
+    const copy = inputs.map((input, i) => {
+      input.i = i;
+      return input;
+    });
+
     copy.sort(function(first, second) {
       return compare(first.prevTxId, second.prevTxId)
-        || first.outputIndex - second.outputIndex;
+        || first.outputIndex - second.outputIndex
+        || first.i - second.i;  // to ensure stable sort
     });
     return copy;
   });
   this.sortOutputs(function(outputs) {
-    var copy = Array.prototype.concat.apply([], outputs);
+    // New array, with mutated elements (maintains prior behavior)
+    const copy = outputs.map((output, i) => {
+      output.i = i;
+      return output;
+    });
     copy.sort(function(first, second) {
       return first.satoshis - second.satoshis
-        || compare(first.script.toBuffer(), second.script.toBuffer());
+        || compare(first.script.toBuffer(), second.script.toBuffer())
+        || first.i - second.i;  // to ensure stable sort
     });
     return copy;
   });
@@ -1061,13 +1156,21 @@ Transaction.prototype.sort = function() {
 };
 
 /**
- * Randomize this transaction's outputs ordering. The shuffling algorithm is a
- * version of the Fisher-Yates shuffle, provided by lodash's _.shuffle().
+ * Randomize this transaction's outputs ordering using Fisher-Yates.
  *
  * @return {Transaction} this
  */
 Transaction.prototype.shuffleOutputs = function() {
-  return this.sortOutputs(_.shuffle);
+  return this.sortOutputs(function(outputs) {
+    const shuffled = [...outputs];
+
+    for (let i = shuffled.length - 1; i >= 1; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+
+    return shuffled;
+  });
 };
 
 /**
@@ -1080,7 +1183,7 @@ Transaction.prototype.shuffleOutputs = function() {
  * @return {Transaction} this
  */
 Transaction.prototype.sortOutputs = function(sortingFunction) {
-  var outs = sortingFunction(this.outputs);
+  const outs = sortingFunction(this.outputs);
   return this._newOutputOrder(outs);
 };
 
@@ -1099,15 +1202,17 @@ Transaction.prototype.sortInputs = function(sortingFunction) {
 };
 
 Transaction.prototype._newOutputOrder = function(newOutputs) {
-  var isInvalidSorting = (this.outputs.length !== newOutputs.length ||
-                          _.difference(this.outputs, newOutputs).length !== 0);
+  // TODO: Tighten this validation to account for duplicate output references (e.g. [A, A, B] = [A, B, B] should fail validation, but doesn't currently).
+  const isInvalidSorting = (this.outputs.length !== newOutputs.length ||
+                          !this.outputs.every(output => newOutputs.includes(output)));
+
   if (isInvalidSorting) {
     throw new errors.Transaction.InvalidSorting();
   }
 
-  if (!_.isUndefined(this._changeIndex)) {
-    var changeOutput = this.outputs[this._changeIndex];
-    this._changeIndex = _.findIndex(newOutputs, changeOutput);
+  if (this._changeIndex != null) {
+    const changeOutput = this.outputs[this._changeIndex];
+    this._changeIndex = newOutputs.indexOf(changeOutput);
   }
 
   this.outputs = newOutputs;
@@ -1115,19 +1220,20 @@ Transaction.prototype._newOutputOrder = function(newOutputs) {
 };
 
 Transaction.prototype.removeInput = function(txId, outputIndex) {
-  var index;
-  if (!outputIndex && _.isNumber(txId)) {
+  let index;
+  if (!outputIndex && !isNaN(txId)) {
     index = txId;
   } else {
-    index = _.findIndex(this.inputs, function(input) {
+    index = this.inputs.findIndex(function(input) {
       return input.prevTxId.toString('hex') === txId && input.outputIndex === outputIndex;
     });
   }
   if (index < 0 || index >= this.inputs.length) {
     throw new errors.Transaction.InvalidIndex(index, this.inputs.length);
   }
-  var input = this.inputs[index];
-  this.inputs = _.without(this.inputs, input);
+  const input = this.inputs[index];
+  // Filter on object identity (maintain prior lodash `without()` implementation)
+  this.inputs = this.inputs.filter(el => el !== input);
   this._inputAmount = undefined;
   this._updateChangeOutput();
 };
@@ -1141,35 +1247,46 @@ Transaction.prototype.removeInput = function(txId, outputIndex) {
  * (matches a public key).
  *
  * @param {Array|String|PrivateKey} privateKey
- * @param {number} sigtype
+ * @param {number} [sigtype]
+ * @param {String} [signingMethod] DEPRECATED - unused. Keeping for arg placement consistency with other libs
+ * @param {Buffer|String} [merkleRoot] Merkle root for taproot signing
  * @return {Transaction} this, for chaining
  */
-Transaction.prototype.sign = function(privateKey, sigtype) {
+Transaction.prototype.sign = function(privateKey, sigtype, signingMethod, merkleRoot) {
   $.checkState(this.hasAllUtxoInfo(), 'Not all utxo information is available to sign the transaction.');
-  var self = this;
-  if (_.isArray(privateKey)) {
-    _.each(privateKey, function(privateKey) {
-      self.sign(privateKey, sigtype);
-    });
+  if (Array.isArray(privateKey)) {
+    for (const pk of privateKey) {
+      this.sign(pk, sigtype, signingMethod, merkleRoot);
+    }
     return this;
   }
-  _.each(this.getSignatures(privateKey, sigtype), function(signature) {
-    self.applySignature(signature);
-  });
+  for (const signature of this.getSignatures(privateKey, sigtype, signingMethod, merkleRoot)) {
+    this.applySignature(signature);
+  }
   return this;
 };
 
-Transaction.prototype.getSignatures = function(privKey, sigtype) {
+/**
+ * Generate the signature(s) for this transaction with `privKey`
+ * @param {String|PrivateKey} privKey A private key associated with any of the transaction inputs
+ * @param {number} [sigtype]
+ * @param {string} [signingMethod] DEPRECATED - unused. Keeping for arg placement consistency with other libs
+ * @param {Buffer} [merkleRoot] Merkle root for taproot signing
+ * @returns {Array<TransactionSignature>}
+ */
+Transaction.prototype.getSignatures = function(privKey, sigtype, signingMethod, merkleRoot) {
+  if (typeof merkleRoot === 'string') {
+    merkleRoot = Buffer.from(merkleRoot, 'hex');
+  }
   privKey = new PrivateKey(privKey);
-  sigtype = sigtype || Signature.SIGHASH_ALL;
-  var transaction = this;
-  var results = [];
-  var hashData = Hash.sha256ripemd160(privKey.publicKey.toBuffer());
-  _.each(this.inputs, function forEachInput(input, index) {
-    _.each(input.getSignatures(transaction, privKey, index, sigtype, hashData), function(signature) {
+  const results = [];
+  const hashData = Hash.sha256ripemd160(privKey.publicKey.toBuffer());
+  for (let i = 0; i < this.inputs.length; i++) {
+    const input = this.inputs[i];
+    for (const signature of input.getSignatures(this, privKey, i, sigtype, hashData, signingMethod, merkleRoot)) {
       results.push(signature);
-    });
-  });
+    }
+  }
   return results;
 };
 
@@ -1189,64 +1306,125 @@ Transaction.prototype.applySignature = function(signature) {
 };
 
 Transaction.prototype.isFullySigned = function() {
-  _.each(this.inputs, function(input) {
+  for (const input of this.inputs || []) {
     if (input.isFullySigned === Input.prototype.isFullySigned) {
       throw new errors.Transaction.UnableToVerifySignature(
         'Unrecognized script kind, or not enough information to execute script.' +
         'This usually happens when creating a transaction from a serialized transaction'
       );
     }
-  });
-  return _.every(_.map(this.inputs, function(input) {
+  }
+  return this.inputs.every(function(input) {
     return input.isFullySigned();
-  }));
+  });
 };
 
 Transaction.prototype.isValidSignature = function(signature) {
-  var self = this;
   if (this.inputs[signature.inputIndex].isValidSignature === Input.prototype.isValidSignature) {
     throw new errors.Transaction.UnableToVerifySignature(
       'Unrecognized script kind, or not enough information to execute script.' +
       'This usually happens when creating a transaction from a serialized transaction'
     );
   }
-  return this.inputs[signature.inputIndex].isValidSignature(self, signature);
+  return this.inputs[signature.inputIndex].isValidSignature(this, signature);
+};
+
+
+/**
+ * Verify ECDSA signature
+ * @param {Signature} sig 
+ * @param {PublicKey} pubkey 
+ * @param {Number} nin 
+ * @param {Script} subscript 
+ * @param {Number} satoshis 
+ * @returns {Boolean}
+ */
+Transaction.prototype.checkEcdsaSignature = function(sig, pubkey, nin, subscript, satoshis) {
+  const subscriptBuffer = subscript.toBuffer();
+  const scriptCodeWriter = new BufferWriter();
+  scriptCodeWriter.writeVarintNum(subscriptBuffer.length);
+  scriptCodeWriter.write(subscriptBuffer);
+
+  let satoshisBuffer;
+  if (satoshis) {
+    $.checkState(JSUtil.isNaturalNumber(satoshis), 'satoshis needs to be a natural number');
+    satoshisBuffer = new BufferWriter().writeUInt64LEBN(new BN(satoshis)).toBuffer();
+  } else {
+    satoshisBuffer = this.inputs[nin].getSatoshisBuffer();
+  }
+  const verified = SighashWitness.verify(
+    this,
+    sig,
+    pubkey,
+    nin,
+    scriptCodeWriter.toBuffer(),
+    satoshisBuffer
+  );
+  return verified;
+};
+
+
+/**
+ * Verify Schnorr signature
+ * @param {Signature|Buffer} sig 
+ * @param {PublicKey|Buffer} pubkey 
+ * @param {Number} nin 
+ * @param {Number} sigversion 
+ * @param {Object} execdata 
+ * @returns {Boolean}
+ */
+Transaction.prototype.checkSchnorrSignature = function(sig, pubkey, nin, sigversion, execdata) {
+  if ($.isType(pubkey, 'PublicKey')) {
+    pubkey = pubkey.point.getX().toBuffer({ size: 32 });
+  }
+  $.checkArgument(pubkey && pubkey.length === 32, 'Schnorr signatures have 32-byte public keys. The caller is responsible for enforcing this.');
+
+  if (Buffer.isBuffer(sig)) {
+    if (sig.length !== 64 && sig.length !== 65) {
+      return false;
+    }
+    sig = Signature.fromSchnorr(sig);
+  }
+  // Note that in Tapscript evaluation, empty signatures are treated specially (invalid signature that does not
+  // abort script execution). This is implemented in Interpreter.evalChecksigTapscript, which won't invoke
+  // CheckSchnorrSignature in that case. In other contexts, they are invalid like every other signature with
+  // size different from 64 or 65.
+  $.checkArgument(sig.isSchnorr, 'Signature must be schnorr');
+
+  if (!SighashSchnorr.verify(this, sig, pubkey, sigversion, nin, execdata)) {
+    return false;
+  }
+  return true;
 };
 
 /**
- * @returns {bool} whether the signature is valid for this transaction input
+ * This is here largely for legacy reasons. However, if the sig type
+ * is already known (via sigversion), then it would be better to call
+ * checkEcdsaSignature or checkSchnorrSignature directly.
+ * @param {Signature|Buffer} sig Signature to verify
+ * @param {PublicKey|Buffer} pubkey Public key used to verify sig
+ * @param {Number} nin Tx input index to verify signature against
+ * @param {Script} subscript ECDSA only
+ * @param {Number} sigversion See Signature.Version for valid versions (default: 0 or Signature.Version.BASE)
+ * @param {Number} satoshis ECDSA only
+ * @param {Object} execdata Schnorr only
+ * @returns {Boolean} whether the signature is valid for this transaction input
  */
-Transaction.prototype.verifySignature = function(sig, pubkey, nin, subscript, sigversion, satoshis) {
-
-  if (_.isUndefined(sigversion)) {
-    sigversion = 0;
+Transaction.prototype.verifySignature = function(sig, pubkey, nin, subscript, sigversion, satoshis, execdata) {
+  if (sigversion == null) {
+    sigversion = Signature.Version.BASE;
   }
 
-  if (sigversion === 1) {
-    var subscriptBuffer = subscript.toBuffer();
-    var scriptCodeWriter = new BufferWriter();
-    scriptCodeWriter.writeVarintNum(subscriptBuffer.length);
-    scriptCodeWriter.write(subscriptBuffer);
-
-    var satoshisBuffer;
-    if (satoshis) {
-      $.checkState(JSUtil.isNaturalNumber(satoshis));
-      satoshisBuffer = new BufferWriter().writeUInt64LEBN(new BN(satoshis)).toBuffer();
-    } else {
-      satoshisBuffer = this.inputs[nin].getSatoshisBuffer();
-    }
-    var verified = SighashWitness.verify(
-      this,
-      sig,
-      pubkey,
-      nin,
-      scriptCodeWriter.toBuffer(),
-      satoshisBuffer
-    );
-    return verified;
+  switch (sigversion) {
+    case Signature.Version.WITNESS_V0:
+      return this.checkEcdsaSignature(sig, pubkey, nin, subscript, satoshis);
+    case Signature.Version.TAPROOT:
+    case Signature.Version.TAPSCRIPT:
+      return this.checkSchnorrSignature(sig, pubkey, nin, sigversion, execdata);
+    case Signature.Version.BASE:
+    default:
+      return Sighash.verify(this, sig, pubkey, nin, subscript);
   }
-
-  return Sighash.verify(this, sig, pubkey, nin, subscript);
 };
 
 /**
@@ -1265,9 +1443,9 @@ Transaction.prototype.verify = function() {
   }
 
   // Check for negative or overflow output values
-  var valueoutbn = new BN(0);
-  for (var i = 0; i < this.outputs.length; i++) {
-    var txout = this.outputs[i];
+  let valueoutbn = new BN(0);
+  for (let i = 0; i < this.outputs.length; i++) {
+    const txout = this.outputs[i];
 
     if (txout.invalidSatoshis()) {
       return 'transaction txout ' + i + ' satoshis is invalid';
@@ -1287,25 +1465,25 @@ Transaction.prototype.verify = function() {
   }
 
   // Check for duplicate inputs
-  var txinmap = {};
-  for (i = 0; i < this.inputs.length; i++) {
-    var txin = this.inputs[i];
+  const txinmap = {};
+  for (let i = 0; i < this.inputs.length; i++) {
+    const txin = this.inputs[i];
 
-    var inputid = txin.prevTxId + ':' + txin.outputIndex;
-    if (!_.isUndefined(txinmap[inputid])) {
+    const inputid = txin.prevTxId + ':' + txin.outputIndex;
+    if (txinmap[inputid] != null) {
       return 'transaction input ' + i + ' duplicate input';
     }
     txinmap[inputid] = true;
   }
 
-  var isCoinbase = this.isCoinbase();
+  const isCoinbase = this.isCoinbase();
   if (isCoinbase) {
-    var buf = this.inputs[0]._scriptBuffer;
+    const buf = this.inputs[0]._scriptBuffer;
     if (buf.length < 2 || buf.length > 100) {
       return 'coinbase transaction script size invalid';
     }
   } else {
-    for (i = 0; i < this.inputs.length; i++) {
+    for (let i = 0; i < this.inputs.length; i++) {
       if (this.inputs[i].isNull()) {
         return 'transaction input ' + i + ' has null input';
       }
@@ -1326,8 +1504,8 @@ Transaction.prototype.isCoinbase = function() {
  * transaction that provides a sufficiently higher fee (RBF).
  */
 Transaction.prototype.isRBF = function() {
-  for (var i = 0; i < this.inputs.length; i++) {
-    var input = this.inputs[i];
+  for (let i = 0; i < this.inputs.length; i++) {
+    const input = this.inputs[i];
     if (input.sequenceNumber < Input.MAXINT - 1) {
       return true;
     }
@@ -1342,13 +1520,23 @@ Transaction.prototype.isRBF = function() {
  * already enable RBF.
  */
 Transaction.prototype.enableRBF = function() {
-  for (var i = 0; i < this.inputs.length; i++) {
-    var input = this.inputs[i];
+  for (let i = 0; i < this.inputs.length; i++) {
+    const input = this.inputs[i];
     if (input.sequenceNumber >= Input.MAXINT - 1) {
       input.sequenceNumber = Input.DEFAULT_RBF_SEQNUMBER;
     }
   }
   return this;
 };
+
+Transaction.prototype.setVersion = function(version) {
+  $.checkArgument(
+    JSUtil.isNaturalNumber(version) && version <= CURRENT_VERSION,
+    'Wrong version number');
+  this.version = version;
+  return this;
+};
+
+
 
 module.exports = Transaction;

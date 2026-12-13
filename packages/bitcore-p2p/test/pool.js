@@ -1,26 +1,24 @@
 'use strict';
 
-var chai = require('chai');
+const chai = require('chai');
+const bitcore = require('@bitpay-labs/bitcore-lib');
+const P2P = require('../');
+const dns = require('dns');
+const sinon = require('sinon');
+const net = require('net');
+const MessagesData = require('./data/messages');
 
-/* jshint unused: false */
-var should = chai.should();
-var expect = chai.expect;
+const Peer = P2P.Peer;
+const should = chai.should();
+const expect = chai.expect;
+const Messages = P2P.Messages;
+const messages = new Messages();
+const Pool = P2P.Pool;
+const Networks = bitcore.Networks;
 
-var bitcore = require('bitcore-lib');
-var P2P = require('../');
-var Peer = P2P.Peer;
-var MessagesData = require('./data/messages');
-var Messages = P2P.Messages;
-var messages = new Messages();
-var Pool = P2P.Pool;
-var Networks = bitcore.Networks;
-
-var dns = require('dns');
-var sinon = require('sinon');
-var net = require('net');
 
 function getPayloadBuffer(messageBuffer) {
-  return new Buffer(messageBuffer.slice(48), 'hex');
+  return Buffer.from(messageBuffer.slice(48), 'hex');
 }
 
 describe('Pool', function() {
@@ -36,6 +34,22 @@ describe('Pool', function() {
   it('create instance setting the network', function() {
     var pool = new Pool({network: Networks.testnet});
     pool.network.should.equal(Networks.testnet);
+  });
+
+  it('create instance setting a network from string', function() {
+    var pool = new Pool({network: 'testnet'});
+    pool.network.should.equal(Networks.testnet);
+  });
+
+  it('create instance setting a network from xpubkey', function() {
+    var pool = new Pool({network: 0x043587cf});
+    pool.network.should.equal(Networks.testnet);
+  });
+
+  it('create instance setting a custom network', function() {
+    const customNetwork = new class Network{ constructor(port, networkMagic) { this.port = port; this.networkMagic = networkMagic } }(1234, 0x1234567);
+    var pool = new Pool({network: customNetwork});
+    pool.network.should.equal(customNetwork);
   });
 
   it('discover peers via dns', function() {
