@@ -13,6 +13,12 @@
   
 **Infrastructure to build Bitcoin and blockchain-based applications for the next generation of financial technology.**
 
+## Verge (XVG)
+
+This fork adds Verge support to Bitcore Node, Wallet Service, Wallet Client, the CLI, and Insight. The [Verge SDK](packages/bitcore-lib-xvg) supports legacy keys and transactions, native post-quantum addresses, and proof-of-stake replay protection.
+
+Use the [Verge setup guide](SETUP.md#running-verge) and [example configuration](bitcore-xvg.config.example.json) to connect Bitcore to Verge Core and enable XVG in Insight.
+
 ## Applications
 
 - [Bitcore Node](packages/bitcore-node) - A standardized API to interact with multiple blockchain networks
